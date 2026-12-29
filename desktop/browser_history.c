@@ -42,6 +42,7 @@
 #include "desktop/gui_internal.h"
 #include "desktop/browser_private.h"
 #include "desktop/local_history_private.h"
+#include "html/rebuild.h"
 #include "desktop/browser_history.h"
 
 /**
@@ -454,6 +455,8 @@ nserror browser_window_history_update(struct browser_window *bw,
 	    guit->window->get_scroll(bw->window, &sx, &sy)) {
 		int content_height = content_get_height(content);
 		int content_width = content_get_width(content);
+		sx /= bw->scale;
+		sy /= bw->scale;
 		/* clamp width and height values */
 		if (content_height < 1) {
 			content_height = 1;
@@ -511,8 +514,25 @@ void browser_window_history_destroy(struct browser_window *bw)
 
 
 /* exported interface documented in desktop/browser_history.h */
+void browser_window_history_set_url(struct browser_window *bw, nsurl *url)
+{
+	struct history_entry *entry = bw->history == NULL ? NULL :
+			bw->history->current;
+
+	if (entry == NULL || nsurl_compare(entry->page.url, url,
+			NSURL_WITH_FRAGMENT))
+		return;
+	nsurl_unref(entry->page.url);
+	entry->page.url = nsurl_ref(url);
+}
+
+
+/* exported interface documented in desktop/browser_history.h */
 nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 {
+	if (bw != NULL && new_window == false &&
+			html_visit(bw->current_content, 1, true))
+		return NSERROR_OK;
 	if (bw != NULL && bw->internal_nav) {
 		/* All internal nav back operations ignore new_window */
 		if (bw->current_parameters.url != NULL) {
@@ -545,6 +565,9 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
 nserror browser_window_history_forward(struct browser_window *bw,
 				       bool new_window)
 {
+	if (bw != NULL && new_window == false &&
+			html_visit(bw->current_content, -1, true))
+		return NSERROR_OK;
 	if (!bw || !bw->history || !bw->history->current ||
 	    !bw->history->current->forward_pref) {
 		return NSERROR_BAD_PARAMETER;
@@ -558,7 +581,8 @@ nserror browser_window_history_forward(struct browser_window *bw,
 bool browser_window_history_back_available(struct browser_window *bw)
 {
 	return (bw && bw->history && bw->history->current &&
-			bw->history->current->back);
+			(bw->history->current->back ||
+			html_visit(bw->current_content, 1, false)));
 }
 
 
@@ -566,7 +590,8 @@ bool browser_window_history_back_available(struct browser_window *bw)
 bool browser_window_history_forward_available(struct browser_window *bw)
 {
 	return (bw && bw->history && bw->history->current &&
-			bw->history->current->forward_pref);
+			(bw->history->current->forward_pref ||
+			html_visit(bw->current_content, -1, false)));
 }
 
 /* exported interface documented in desktop/browser_history.h */

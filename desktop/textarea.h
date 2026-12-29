@@ -42,7 +42,8 @@ typedef enum {
 	TEXTAREA_MULTILINE	= (1 << 1),	/**< Multiline area */
 	TEXTAREA_READONLY	= (1 << 2),	/**< Non-editable */
 	TEXTAREA_INTERNAL_CARET	= (1 << 3),	/**< Render own caret */
-	TEXTAREA_PASSWORD	= (1 << 4)	/**< Obscured display */
+	TEXTAREA_PASSWORD	= (1 << 4),	/**< Obscured display */
+	TEXTAREA_NO_BARS	= (1 << 5)	/**< Never show scrollbars */
 } textarea_flags;
 
 
@@ -234,6 +235,23 @@ bool textarea_set_caret(struct textarea *ta, int caret);
 
 
 /**
+ * Tell the client again where the caret is, if there is one.
+ *
+ * \param ta	Text area
+ */
+void textarea_show_caret(struct textarea *ta);
+
+
+/**
+ * Show the caret where it was before it was hidden. It is at the end of a text
+ * that was set by the client since then.
+ *
+ * \param ta	Text area
+ */
+void textarea_restore_caret(struct textarea *ta);
+
+
+/**
  * Handle redraw requests for text areas
  *
  * \param ta	textarea to render
@@ -314,6 +332,63 @@ void textarea_get_dimensions(struct textarea *ta, int *width, int *height);
  */
 void textarea_set_dimensions(struct textarea *ta, int width, int height);
 
+
+/** Side of a text area that its lines are at. */
+enum textarea_align {
+	TEXTAREA_LEFT,
+	TEXTAREA_CENTER,
+	TEXTAREA_RIGHT
+};
+
+/** How a text area puts its text on lines. */
+struct textarea_lines {
+	enum textarea_align align;	/**< side that the lines are at */
+	bool wrap;		/**< long lines go on below */
+	bool breaks_words;	/**< words that are too long are split */
+	bool keeps_spaces;	/**< spaces at the end of a line take room */
+	bool hides_bars;	/**< text scrolls without scroll bars */
+	bool hides_text;	/**< the letters are not drawn */
+	int line_height;	/**< height of a line, or 0 for that of the font */
+	int baseline;	/**< baseline of a line from its top, if there is a height */
+};
+
+/**
+ * Draw a text in the place of the text of an empty text area.
+ *
+ * \param ta	 Text area
+ * \param text	 Text to draw
+ * \param style	 Font style of the text
+ * \param x	 x position of the text area, scaled
+ * \param y	 y position of the text area, scaled
+ * \param scale	 Scale to draw with
+ * \param clip	 Part of the page to draw in
+ * \param ctx	 Current redraw context
+ */
+void textarea_redraw_hint(struct textarea *ta, const char *text,
+		const plot_font_style_t *style, int x, int y, float scale,
+		const struct rect *clip, const struct redraw_context *ctx);
+
+/**
+ * Set how a text area puts its text on lines.
+ *
+ * It is used from the next call of textarea_set_layout() on.
+ *
+ * \param ta	 Text area
+ * \param how	 What to use
+ */
+void textarea_set_lines(struct textarea *ta, const struct textarea_lines *how);
+
+/**
+ * Find how far the text is scrolled and how much room it takes.
+ *
+ * \param ta		Text area
+ * \param x		updated to the distance from the left
+ * \param y		updated to the distance from the top
+ * \param width	updated to the width of the text and its padding
+ * \param height	updated to the height of the text and its padding
+ */
+void textarea_get_scroll(struct textarea *ta, int *x, int *y,
+		int *width, int *height);
 
 /**
  * Set the dimensions and padding of a textarea.

@@ -33,6 +33,7 @@
 
 #include "utils/errors.h"
 #include "utils/log.h"
+#include "utils/utils.h"
 #include "utils/corestrings.h"
 #include "utils/messages.h"
 #include "utils/nsoption.h"
@@ -43,11 +44,16 @@
 #include "netsurf/content.h"
 #include "netsurf/search.h"
 #include "netsurf/plotters.h"
+#include "content/adblock.h"
 #include "content/content.h"
 #include "content/hlcache.h"
+#include "content/adblock.h"
+#include "content/fetch.h"
 #include "content/urldb.h"
 #include "content/content_debug.h"
 
+#include "html/rebuild.h"
+#include "html/layers.h"
 #include "html/html.h"
 #include "html/form_internal.h"
 #include "javascript/js.h"
@@ -171,7 +177,7 @@ browser_window_get_scrollbar_pos(struct browser_window *bw,
  */
 static inline int get_horz_scrollbar_len(struct browser_window *bw)
 {
-	if (bw->scroll_y == NULL) {
+	if (bw->scroll_y == NULL || bw->still_y) {
 		return bw->width;
 	}
 	return bw->width - SCROLLBAR_WIDTH;
@@ -237,11 +243,17 @@ browser_window_set_selection(struct browser_window *bw,
  * \param rect The rectangle to ensure is shown.
  * \return NSERROR_OK on success or apropriate error code.
  */
-static nserror
+nserror
 browser_window_set_scroll(struct browser_window *bw, const struct rect *rect)
 {
 	if (bw->window != NULL) {
-		return guit->window->set_scroll(bw->window, rect);
+		struct rect r = {
+			lroundf(rect->x0 * bw->scale),
+			lroundf(rect->y0 * bw->scale),
+			lroundf(rect->x1 * bw->scale),
+			lroundf(rect->y1 * bw->scale)
+		};
+		return guit->window->set_scroll(bw->window, &r);
 	}
 
 	if (bw->scroll_x != NULL) {
@@ -379,7 +391,7 @@ static bool browser_window_check_throbber(struct browser_window *bw)
 
 	if (bw->iframes) {
 		for (index = 0; index < bw->iframe_count; index++) {
-			if (browser_window_check_throbber(&bw->iframes[index]))
+			if (browser_window_check_throbber(bw->iframes[index]))
 				return true;
 		}
 	}
@@ -713,6 +725,8 @@ static bool frag_scroll(struct browser_window *bw)
 		return false;
 	}
 
+	if (rect.x0 < bw->width)
+		rect.x0 = 0;
 	rect.x1 = rect.x0;
 	rect.y1 = rect.y0;
 	if (browser_window_set_scroll(bw, &rect) == NSERROR_OK) {
@@ -770,9 +784,10 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 	case BROWSER_WINDOW_IFRAME:
 		/* Internal iframe browser window */
 		assert(bw->parent != NULL);
-		assert(bw->parent->current_content != NULL);
 
 		browser_window_update_extent(bw);
+		if (bw->parent->current_content == NULL)
+			break;
 
 		if (scroll_to_top) {
 			browser_window_set_scroll(bw, &zrect);
@@ -821,6 +836,7 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
  */
 static nserror browser_window_content_ready(struct browser_window *bw)
 {
+	struct rect rect = { 0, 0, 0, 0 };
 	int width, height;
 	nserror res = NSERROR_OK;
 
@@ -849,6 +865,14 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 	width /= bw->scale;
 	height /= bw->scale;
 	content_reformat(bw->current_content, false, width, height);
+
+	/* a page in a frame counts as visited too */
+	if (bw->parent != NULL && !bw->internal_nav) {
+		nsurl *url = hlcache_handle_get_url(bw->current_content);
+
+		if (urldb_add_url(url))
+			urldb_update_url_visit_data(url);
+	}
 
 	/* history */
 	if (bw->history_add && bw->history && !bw->internal_nav) {
@@ -900,6 +924,8 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 
 	/* new content; set scroll_to_top */
 	browser_window_update(bw, true);
+	if (html_early_scroll(bw->current_content, &rect.x0, &rect.y0))
+		browser_window_set_scroll(bw, &rect);
 	content_open(bw->current_content, bw, 0, 0);
 	browser_window_set_status(bw, content_get_status_message(bw->current_content));
 
@@ -965,6 +991,9 @@ browser_window_content_done(struct browser_window *bw)
 		guit->misc->schedule(bw->refresh_interval * 10,
 				     browser_window_refresh, bw);
 	}
+
+	if (html_is_loaded(bw->current_content))
+		browser_window_loaded(bw);
 
 	return NSERROR_OK;
 }
@@ -1833,8 +1862,15 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 {
 	assert(bw);
 
+	js_forget_window(bw);
+
 	browser_window_destroy_children(bw);
 	browser_window_destroy_iframes(bw);
+
+	/* The scripts of the page may still ask for the size of the window */
+	if (bw->current_content != NULL) {
+		content_close(bw->current_content);
+	}
 
 	/* Destroy scrollbars */
 	if (bw->scroll_x != NULL) {
@@ -1881,7 +1917,6 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 	}
 
 	if (bw->current_content != NULL) {
-		content_close(bw->current_content);
 		hlcache_handle_release(bw->current_content);
 		bw->current_content = NULL;
 	}
@@ -1897,6 +1932,8 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 		hlcache_handle_release(bw->favicon.current);
 		bw->favicon.current = NULL;
 	}
+
+	js_close_window(bw);
 
 	if (bw->jsheap != NULL) {
 		js_destroyheap(bw->jsheap);
@@ -1927,6 +1964,32 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 
 
 /**
+ * Make a scale that is never below the number that is meant, such as 0.7. A
+ * place on the page would be rounded down to the pixel before it.
+ */
+static float exact_scale(float scale)
+{
+	double meant = round(scale * 1000.0) / 1000.0;
+	float s = meant;
+
+	return s < meant ? nextafterf(s, 100) : s;
+}
+
+/** Smallest number of pixels on the screen that are whole pixels of a page */
+static int whole_step(float scale)
+{
+	float pixels;
+	int step;
+
+	for (step = 1; step <= 20; step++) {
+		pixels = step / scale;
+		if (fabsf(pixels - roundf(pixels)) < 0.001f)
+			return step;
+	}
+	return 1;
+}
+
+/**
  * Set browser window scale.
  *
  * \param bw Browser window.
@@ -1938,12 +2001,18 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
 {
 	int i;
 	nserror res = NSERROR_OK;
+	struct rect place;
 
 	/* do not apply tiny changes in scale */
 	if (fabs(bw->scale - scale) < 0.0001)
 		return res;
 
+	browser_window_scroll_position(bw, &place.x0, &place.y0);
+	place.x1 = place.x0;
+	place.y1 = place.y0;
 	bw->scale = scale;
+	if (bw->window != NULL)
+		browser_window_set_scroll(bw, &place);
 
 	if (bw->current_content != NULL) {
 		if (content_can_reformat(bw->current_content) == false) {
@@ -1960,7 +2029,7 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
 
 	/* scale iframes */
 	for (i = 0; i < bw->iframe_count; i++) {
-		res = browser_window_set_scale_internal(&bw->iframes[i], scale);
+		res = browser_window_set_scale_internal(bw->iframes[i], scale);
 	}
 
 	return res;
@@ -2020,7 +2089,7 @@ browser_window_find_target_internal(struct browser_window *bw,
 
 	if (bw->iframes != NULL) {
 		for (i = 0; i < bw->iframe_count; i++) {
-			browser_window_find_target_internal(&bw->iframes[i],
+			browser_window_find_target_internal(bw->iframes[i],
 							    target,
 							    depth,
 							    page,
@@ -2139,7 +2208,7 @@ browser_window_mouse_click_internal(struct browser_window *bw,
 	if (!c)
 		return;
 
-	if (bw->scroll_x != NULL) {
+	if (bw->scroll_x != NULL && bw->still_x == false) {
 		int scr_x, scr_y;
 		browser_window_get_scrollbar_pos(bw, true, &scr_x, &scr_y);
 		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
@@ -2161,7 +2230,7 @@ browser_window_mouse_click_internal(struct browser_window *bw,
 		}
 	}
 
-	if (bw->scroll_y != NULL) {
+	if (bw->scroll_y != NULL && bw->still_y == false) {
 		int scr_x, scr_y;
 		browser_window_get_scrollbar_pos(bw, false, &scr_x, &scr_y);
 		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
@@ -2306,7 +2375,8 @@ browser_window_mouse_track_internal(struct browser_window *bw,
 	}
 
 	/* Browser window's horizontal scrollbar */
-	if (bw->scroll_x != NULL && bw->drag.type != DRAGGING_SCR_Y) {
+	if (bw->scroll_x != NULL && bw->still_x == false &&
+			bw->drag.type != DRAGGING_SCR_Y) {
 		int scr_x, scr_y;
 		browser_window_get_scrollbar_pos(bw, true, &scr_x, &scr_y);
 		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
@@ -2336,7 +2406,7 @@ browser_window_mouse_track_internal(struct browser_window *bw,
 	}
 
 	/* Browser window's vertical scrollbar */
-	if (bw->scroll_y != NULL) {
+	if (bw->scroll_y != NULL && bw->still_y == false) {
 		int scr_x, scr_y;
 		browser_window_get_scrollbar_pos(bw, false, &scr_x, &scr_y);
 		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
@@ -2441,8 +2511,10 @@ browser_window_scroll_at_point_internal(struct browser_window *bw,
 	}
 
 	/* Try to scroll this window. */
-	return (int)scrollbar_scroll(bw->scroll_y, scry) |
-		(int)scrollbar_scroll(bw->scroll_x, scrx);
+	return (int)(bw->still_y == false &&
+			scrollbar_scroll(bw->scroll_y, scry)) |
+		(int)(bw->still_x == false &&
+			scrollbar_scroll(bw->scroll_x, scrx));
 }
 
 
@@ -2597,12 +2669,16 @@ browser_window_redraw(struct browser_window *bw,
 		return false;
 	}
 
-	x /= bw->scale;
-	y /= bw->scale;
+	if (bw->scale != 1.0) {
+		x = floor(x / bw->scale + 0.001);
+		y = floor(y / bw->scale + 0.001);
+	}
 
 	if ((bw->current_content == NULL) &&
 	    (bw->children == NULL)) {
 		/* Browser window has no content, render blank fill */
+		if (bw->parent != NULL)
+			return true;
 		ctx->plot->clip(ctx, clip);
 		return (ctx->plot->rectangle(ctx, plot_style_fill_white, clip) == NSERROR_OK);
 	}
@@ -2659,8 +2735,10 @@ browser_window_redraw(struct browser_window *bw,
 
 			/* Redraw frame */
 			plot_ok &= browser_window_redraw(child,
-							 x + child->x,
-							 y + child->y,
+							 lroundf((x + child->x) *
+								 bw->scale),
+							 lroundf((y + child->y) *
+								 bw->scale),
 							 &content_clip,
 							 &new_ctx);
 		}
@@ -2707,9 +2785,9 @@ browser_window_redraw(struct browser_window *bw,
 	if (!bw->window) {
 		int x0 = x * bw->scale;
 		int y0 = y * bw->scale;
-		int x1 = (x + bw->width - ((bw->scroll_y != NULL) ?
+		int x1 = (x + bw->width - ((bw->scroll_y != NULL && bw->still_y == false) ?
 					   SCROLLBAR_WIDTH : 0)) * bw->scale;
-		int y1 = (y + bw->height - ((bw->scroll_x != NULL) ?
+		int y1 = (y + bw->height - ((bw->scroll_x != NULL && bw->still_x == false) ?
 					    SCROLLBAR_WIDTH : 0)) * bw->scale;
 
 		if (content_clip.x0 < x0) content_clip.x0 = x0;
@@ -2728,7 +2806,7 @@ browser_window_redraw(struct browser_window *bw,
 	if (!bw->window) {
 		/* Render scrollbars */
 		int off_x, off_y;
-		if (bw->scroll_x != NULL) {
+		if (bw->scroll_x != NULL && bw->still_x == false) {
 			browser_window_get_scrollbar_pos(bw, true,
 							 &off_x, &off_y);
 			res = scrollbar_redraw(bw->scroll_x,
@@ -2738,7 +2816,7 @@ browser_window_redraw(struct browser_window *bw,
 				plot_ok = false;
 			}
 		}
-		if (bw->scroll_y != NULL) {
+		if (bw->scroll_y != NULL && bw->still_y == false) {
 			browser_window_get_scrollbar_pos(bw, false,
 							 &off_x, &off_y);
 			res = scrollbar_redraw(bw->scroll_y,
@@ -3198,7 +3276,8 @@ browser_window_initialise_common(enum browser_window_create_flags flags,
 		err = browser_window_history_create(bw);
 
 		/* default scale */
-		bw->scale = (float) nsoption_int(scale) / 100.0;
+		bw->scale = exact_scale((float) nsoption_int(scale) / 100.0 *
+				nsoption_int(page_zoom) / 1000.0);
 	}
 
 	if (err != NSERROR_OK)
@@ -3211,6 +3290,7 @@ browser_window_initialise_common(enum browser_window_create_flags flags,
 
 	bw->scroll_x = NULL;
 	bw->scroll_y = NULL;
+	bw->still_x = bw->still_y = false;
 
 	bw->focus = NULL;
 
@@ -3520,6 +3600,16 @@ navigate_internal_real(struct browser_window *bw,
 	cert_chain_free(bw->loading_cert_chain);
 	bw->loading_cert_chain = NULL;
 
+	if (bw->parent != NULL && fetch_is_blocked(params->url,
+			params->referrer, ADBLOCK_FRAME)) {
+		nsurl *blank;
+
+		if (nsurl_create("about:blank", &blank) == NSERROR_OK) {
+			nsurl_unref(params->url);
+			params->url = blank;
+		}
+	}
+
 	/* Set up retrieval parameters */
 	if (!(params->flags & BW_NAVIGATE_UNVERIFIABLE)) {
 		fetch_flags |= LLCACHE_RETRIEVE_VERIFIABLE;
@@ -3545,6 +3635,9 @@ navigate_internal_real(struct browser_window *bw,
 	if (!(params->flags & BW_NAVIGATE_UNVERIFIABLE)) {
 		fetch_flags |= HLCACHE_RETRIEVE_MAY_DOWNLOAD;
 	}
+
+	if (bw->parent != NULL)
+		fetch_flags |= ADBLOCK_FRAME << 8;
 
 	res = hlcache_handle_retrieve(params->url,
 				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE,
@@ -3974,6 +4067,35 @@ struct hlcache_handle *browser_window_get_content(struct browser_window *bw)
 }
 
 
+/* exported interface, documented in netsurf/browser_window.h */
+bool browser_window_has_fixed(struct browser_window *bw)
+{
+	return html_layers_have_fixed(bw->current_content);
+}
+
+/* exported interface, documented in netsurf/browser_window.h */
+void browser_window_is_still(struct browser_window *bw, bool *x, bool *y)
+{
+	html_window_is_still(bw->current_content, x, y);
+}
+
+/* exported interface, documented in netsurf/browser_window.h */
+void browser_window_scroll_position(struct browser_window *bw, int *x, int *y)
+{
+	*x = *y = 0;
+	if (bw == NULL)
+		return;
+	if (bw->window != NULL) {
+		guit->window->get_scroll(bw->window, x, y);
+		*x = lroundf(*x / bw->scale);
+		*y = lroundf(*y / bw->scale);
+	} else {
+		*x = scrollbar_get_offset(bw->scroll_x);
+		*y = scrollbar_get_offset(bw->scroll_y);
+	}
+}
+
+
 /* Exported interface, documented in netsurf/browser_window.h */
 nserror browser_window_get_extents(struct browser_window *bw, bool scaled,
 				   int *width, int *height)
@@ -4060,10 +4182,12 @@ browser_window_invalidate_rect(struct browser_window *bw, struct rect *rect)
 		rect->y1 += pos_y / bw->scale;
 	}
 
-	rect->x0 *= top->scale;
-	rect->y0 *= top->scale;
-	rect->x1 *= top->scale;
-	rect->y1 *= top->scale;
+	if (top->scale != 1.0) {
+		rect->x0 = floorf(rect->x0 * top->scale) - 1;
+		rect->y0 = floorf(rect->y0 * top->scale) - 1;
+		rect->x1 = ceilf(rect->x1 * top->scale) + 1;
+		rect->y1 = ceilf(rect->y1 * top->scale) + 1;
+	}
 
 	return guit->window->invalidate(top->window, rect);
 }
@@ -4099,7 +4223,7 @@ void browser_window_stop(struct browser_window *bw)
 	if (bw->iframes) {
 		children = bw->iframe_count;
 		for (index = 0; index < children; index++)
-			browser_window_stop(&bw->iframes[index]);
+			browser_window_stop(bw->iframes[index]);
 	}
 
 	if (bw->current_content != NULL) {
@@ -4149,7 +4273,9 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
 
 	content_invalidate_reuse_data(bw->current_content);
 
-	reload_url = hlcache_handle_get_url(bw->current_content);
+	reload_url = html_script_url(bw->current_content);
+	if (reload_url == NULL)
+		reload_url = hlcache_handle_get_url(bw->current_content);
 
 	return browser_window_navigate(bw,
 				       reload_url,
@@ -4158,6 +4284,89 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
 				       NULL,
 				       NULL,
 				       NULL);
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+nserror browser_window_load_again(struct browser_window *bw)
+{
+	nserror res;
+	nsurl *url;
+
+	if (bw->loading_content == NULL || bw->loading_parameters.url == NULL)
+		return browser_window_reload(bw, true);
+	url = nsurl_ref(bw->loading_parameters.url);
+	browser_window_stop(bw);
+	res = browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
+			NULL, NULL, NULL);
+	nsurl_unref(url);
+	return res;
+}
+
+
+/**
+ * Get the address for computers from the one that a site has for phones:
+ * m.example.com becomes www.example.com, en.m.example.com en.example.com.
+ *
+ * \param url  address of a page
+ * \return a new address, or NULL if this one is not only for phones
+ */
+static nsurl *desktop_address(nsurl *url)
+{
+	static const char *const names[] = { "m.", "mobile.", "touch.", "wap." };
+	const char *text = nsurl_access(url), *host, *end, *dot;
+	const char *instead = "www.";
+	nsurl *result = NULL;
+	size_t i, size, skip = 0;
+	char *changed;
+
+	host = strstr(text, "://");
+	if (host == NULL)
+		return NULL;
+	host += 3;
+	end = host + strcspn(host, "/?#");
+	for (i = 0; i < NOF_ELEMENTS(names) && skip == 0; i++)
+		if (strncmp(host, names[i], strlen(names[i])) == 0)
+			skip = strlen(names[i]);
+	dot = memchr(host, '.', end - host);
+	if (skip == 0 && dot != NULL && strncmp(dot, ".m.", 3) == 0) {
+		host = dot + 1;
+		skip = 2;
+		instead = "";
+	}
+	if (skip == 0 || memchr(host + skip, '.', end - host - skip) == NULL)
+		return NULL;
+	size = strlen(text) + strlen(instead) + 1;
+	changed = malloc(size);
+	if (changed == NULL)
+		return NULL;
+	snprintf(changed, size, "%.*s%s%s", (int)(host - text), text, instead,
+			host + skip);
+	if (nsurl_create(changed, &result) != NSERROR_OK)
+		result = NULL;
+	free(changed);
+	return result;
+}
+
+
+/* Exported interface, documented in netsurf/browser_window.h */
+nserror browser_window_mobile_changed(struct browser_window *bw)
+{
+	nserror res;
+	nsurl *url;
+
+	url = bw->loading_content != NULL && bw->loading_parameters.url != NULL ?
+			bw->loading_parameters.url :
+			browser_window_access_url(bw);
+	url = nsoption_bool(mobile_sites) || url == NULL ? NULL :
+			desktop_address(url);
+	if (url == NULL)
+		return browser_window_load_again(bw);
+	browser_window_stop(bw);
+	res = browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
+			NULL, NULL, NULL);
+	nsurl_unref(url);
+	return res;
 }
 
 
@@ -4266,8 +4475,10 @@ browser_window_reformat(struct browser_window *bw,
 
 	if (bw->window == NULL) {
 		/* Core managed browser window; subtract scrollbar width */
-		width  -= bw->scroll_y ? SCROLLBAR_WIDTH : 0;
-		height -= bw->scroll_x ? SCROLLBAR_WIDTH : 0;
+		width  -= bw->scroll_y != NULL && bw->still_y == false ?
+				SCROLLBAR_WIDTH : 0;
+		height -= bw->scroll_x != NULL && bw->still_x == false ?
+				SCROLLBAR_WIDTH : 0;
 
 		width  = width  > 0 ? width  : 0;
 		height = height > 0 ? height : 0;
@@ -4305,7 +4516,7 @@ browser_window_set_scale(struct browser_window *bw, float scale, bool absolute)
 		scale = SCALE_MAXIMUM;
 	}
 
-	res = browser_window_set_scale_internal(bw, scale);
+	res = browser_window_set_scale_internal(bw, exact_scale(scale));
 	if (res == NSERROR_OK) {
 		browser_window_recalculate_frameset(bw);
 	}
@@ -4322,6 +4533,13 @@ float browser_window_get_scale(struct browser_window *bw)
 	}
 
 	return bw->scale;
+}
+
+
+/* exported interface documented in netsurf/browser_window.h */
+int browser_window_get_step(struct browser_window *bw)
+{
+	return bw == NULL ? 1 : whole_step(bw->scale);
 }
 
 
@@ -4493,8 +4711,7 @@ void browser_window_page_drag_start(struct browser_window *bw, int x, int y)
 
 	if (bw->window != NULL) {
 		/* Front end window */
-		guit->window->get_scroll(bw->window,
-					 &bw->drag.start_scroll_x,
+		browser_window_scroll_position(bw, &bw->drag.start_scroll_x,
 					 &bw->drag.start_scroll_y);
 
 		guit->window->event(bw->window, GW_EVENT_SCROLL_START);

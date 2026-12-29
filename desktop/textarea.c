@@ -23,6 +23,7 @@
  * Single/Multi-line UTF-8 text area implementation.
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -94,6 +95,7 @@ struct textarea {
 
 	struct scrollbar *bar_x;	/**< Horizontal scroll. */
 	struct scrollbar *bar_y;	/**< Vertical scroll. */
+	int bar_width;			/**< Room for a scroll bar, 0 if hidden */
 
 	unsigned int flags;		/**< Textarea flags */
 	int vis_width;			/**< Visible width, in pixels */
@@ -103,6 +105,7 @@ struct textarea {
 	int pad_right;		/**< Right padding, inside border, in pixels */
 	int pad_bottom;		/**< Bottom padding, inside border, in pixels */
 	int pad_left;		/**< Left padding, inside border, in pixels */
+	struct textarea_lines how; /**< How the text is put on lines */
 
 	int border_width;	/**< Border width, in pixels */
 	colour border_col;	/**< Border colour */
@@ -126,6 +129,8 @@ struct textarea {
 		int byte_off;		/**< Character index of caret on line */
 	} caret_pos;
 
+	int last_caret;			/**< Byte offset of the caret before it
+					 * was hidden */
 	int caret_x;			/**< cached X coordinate of the caret */
 	int caret_y;			/**< cached Y coordinate of the caret */
 
@@ -151,6 +156,24 @@ struct textarea {
 
 	struct textarea_undo undo; /**< Undo/redo information */
 };
+
+/**
+ * Get how far the text of a line is moved to the right by its alignment.
+ *
+ * \param ta	 Text area
+ * \param line	 Number of the line
+ */
+static int line_indent(const struct textarea *ta, int line)
+{
+	int space;
+
+	if (ta->how.align == TEXTAREA_LEFT || line < 0 ||
+			line >= ta->line_count)
+		return 0;
+	space = ta->vis_width - 2 * ta->border_width - ta->pad_left -
+			ta->pad_right - ta->lines[line].width;
+	return max(ta->how.align == TEXTAREA_CENTER ? space / 2 : space, 0);
+}
 
 
 
@@ -261,7 +284,7 @@ static bool textarea_scroll_visible(struct textarea *ta)
 	if (ta->caret_pos.byte_off < 0)
 		return false;
 
-	scrollbar_width = (ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH;
+	scrollbar_width = (ta->bar_y == NULL) ? 0 : ta->bar_width;
 	x0 = ta->border_width + ta->pad_left;
 	x1 = ta->vis_width - (ta->border_width + ta->pad_right);
 
@@ -303,7 +326,7 @@ static bool textarea_scroll_visible(struct textarea *ta)
 
 	/* check and change vertical scroll */
 	if (ta->flags & TEXTAREA_MULTILINE) {
-		scrollbar_width = (ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH;
+		scrollbar_width = (ta->bar_x == NULL) ? 0 : ta->bar_width;
 		y0 = 0;
 		y1 = ta->vis_height - 2 * ta->border_width -
 				ta->pad_top - ta->pad_bottom;
@@ -360,6 +383,8 @@ static bool textarea_set_caret_internal(struct textarea *ta, int caret_b)
 	struct textarea_msg msg;
 	bool scrolled = false;
 
+	if (caret_b == -1 && ta->caret_pos.byte_off != -1)
+		ta->last_caret = textarea_get_caret(ta);
 	if (caret_b != -1 && caret_b > (signed)(ta->show->len - 1))
 		caret_b = ta->show->len - 1;
 
@@ -410,7 +435,8 @@ static bool textarea_set_caret_internal(struct textarea *ta, int caret_b)
 				b_off - ta->lines[ta->caret_pos.line].b_start,
 				&x);
 
-		x += ta->border_width + ta->pad_left;
+		x += ta->border_width + ta->pad_left +
+				line_indent(ta, ta->caret_pos.line);
 		ta->caret_x = x;
 		y = ta->line_height * ta->caret_pos.line + ta->text_y_offset;
 		ta->caret_y = y;
@@ -462,10 +488,10 @@ static bool textarea_set_caret_internal(struct textarea *ta, int caret_b)
 				.y0 = ta->border_width,
 				.x1 = ta->vis_width - ta->border_width -
 						((ta->bar_y == NULL) ?
-						0 : SCROLLBAR_WIDTH),
+						0 : ta->bar_width),
 				.y1 = ta->vis_height - ta->border_width -
 						((ta->bar_x == NULL) ?
-						0 : SCROLLBAR_WIDTH)
+						0 : ta->bar_width)
 			};
 			msg.ta = ta;
 			msg.type = TEXTAREA_MSG_CARET_UPDATE;
@@ -527,13 +553,13 @@ static bool textarea_select(struct textarea *ta, int b_start, int b_end,
 	msg.type = TEXTAREA_MSG_REDRAW_REQUEST;
 	msg.data.redraw.x0 = ta->border_width;
 	msg.data.redraw.x1 = ta->vis_width - ta->border_width -
-			((ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH);
+			((ta->bar_y == NULL) ? 0 : ta->bar_width);
 
 	if (force_redraw) {
 		/* Asked to redraw everything */
 		msg.data.redraw.y0 = ta->border_width;
 		msg.data.redraw.y1 = ta->vis_height - ta->border_width -
-				((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH);
+				((ta->bar_x == NULL) ? 0 : ta->bar_width);
 	} else {
 		/* Try to minimise redraw region */
 		unsigned int b_low, b_high;
@@ -587,7 +613,7 @@ static bool textarea_select(struct textarea *ta, int b_start, int b_end,
 				ta->line_height * line_start +
 				ta->text_y_offset - ta->scroll_y);
 		msg.data.redraw.y1 = min(ta->vis_height - ta->border_width -
-				((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH),
+				((ta->bar_x == NULL) ? 0 : ta->bar_width),
 				ta->line_height * line_end + ta->text_y_offset +
 				ta->line_height - ta->scroll_y);
 	}
@@ -749,10 +775,10 @@ static void textarea_scrollbar_callback(void *client_data,
 				.y0 = ta->border_width,
 				.x1 = ta->vis_width - ta->border_width -
 						((ta->bar_y == NULL) ?
-						0 : SCROLLBAR_WIDTH),
+						0 : ta->bar_width),
 				.y1 = ta->vis_height - ta->border_width -
 						((ta->bar_x == NULL) ?
-						0 : SCROLLBAR_WIDTH)
+						0 : ta->bar_width)
 			};
 
 			msg.ta = ta;
@@ -898,11 +924,62 @@ static bool textarea_reflow_singleline(struct textarea *ta, size_t b_off,
 
 	ta->h_extent = w + ta->pad_left + ta->pad_right;
 	ta->line_count = 1;
+	if (ta->how.align != TEXTAREA_LEFT) {
+		r->x0 = 0;
+		r->x1 = ta->vis_width;
+	}
 
 	return true;
 }
 
 
+
+/**
+ * Find the end of a line of a text area that does not have the whole paragraph.
+ *
+ * Spaces after the last word hang over the edge. A word that is wider than
+ * the text area is split if the style allows it.
+ *
+ * \param ta	 Text area
+ * \param text	 Start of the line
+ * \param end	 End of the paragraph
+ * \param width	 Width of a line
+ * \param at	 End of the line that was found so far
+ * \param x	 Updated with the width of the text of the line
+ * \return the end of the line
+ */
+static size_t textarea_end_line(const struct textarea *ta, const char *text,
+		const char *end, int width, size_t at, int *x)
+{
+	size_t length = end - text, word = at, fits, next;
+	int w = 0;
+
+	while (word > 0 && text[word - 1] == ' ')
+		word--;
+	if (ta->how.keeps_spaces == false)
+		while (at < length && text[at] == ' ')
+			at++;
+	guit->layout->width(&ta->fstyle, text, word, &w);
+	if (w > width && ta->how.breaks_words) {
+		at = utf8_next(text, length, 0);
+		for (fits = at; fits < word; fits = next) {
+			next = utf8_next(text, length, fits);
+			guit->layout->width(&ta->fstyle, text, next, &w);
+			if (w > width)
+				break;
+			at = next;
+		}
+		guit->layout->width(&ta->fstyle, text, at, &w);
+	} else if (ta->how.keeps_spaces) {
+		guit->layout->width(&ta->fstyle, text, at, &w);
+		while (at > max(word, 1) && w > width) {
+			at--;
+			guit->layout->width(&ta->fstyle, text, at, &w);
+		}
+	}
+	*x = w;
+	return at;
+}
 
 /**
  * Reflow a multiline textarea from the given line onwards
@@ -930,6 +1007,7 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 	int v_extent; /* vertical extent */
 	bool restart = false;
 	bool skip_line = false;
+	bool hung = false;
 
 	assert(ta->flags & TEXTAREA_MULTILINE);
 
@@ -952,6 +1030,9 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 	scroll_lines = (ta->vis_height - 2 * ta->border_width -
 				ta->pad_top - ta->pad_bottom) /
 				ta->line_height;
+
+	if ((ta->flags & TEXTAREA_NO_BARS) != 0)
+		scroll_lines = UINT_MAX;
 
 	/* Start on the line before the first change, in case the
 	 * modification on this line alters what fits on the line
@@ -1020,14 +1101,26 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 			}
 
 			/* Wrap current line in paragraph */
-			guit->layout->split(&ta->fstyle, text, para_end - text,
-					avail_width, &b_off, &x);
+			if (ta->how.wrap) {
+				guit->layout->split(&ta->fstyle, text,
+						para_end - text, avail_width,
+						&b_off, &x);
+			} else {
+				b_off = para_end - text;
+				guit->layout->width(&ta->fstyle, text, b_off,
+						&x);
+			}
+			if (ta->how.wrap && b_off == (size_t) (para_end - text)
+					&& x > avail_width)
+				b_off = textarea_end_line(ta, text, para_end,
+						avail_width, b_off, &x);
 			/* b_off now marks space, or end of paragraph */
 
 			if (x > h_extent) {
 				h_extent = x;
 			}
-			if (x > avail_width && ta->bar_x == NULL) {
+			if (x > avail_width && ta->bar_x == NULL &&
+					(ta->flags & TEXTAREA_NO_BARS) == 0) {
 				/* We need to insert a horizontal scrollbar */
 				int w = ta->vis_width - 2 * ta->border_width;
 				if (scrollbar_create(true, w, w, w,
@@ -1038,7 +1131,7 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 				if (ta->bar_y != NULL)
 					scrollbar_make_pair(ta->bar_x,
 							ta->bar_y);
-				ta->pad_bottom += SCROLLBAR_WIDTH;
+				ta->pad_bottom += ta->bar_width;
 
 				/* Find new max visible lines */
 				scroll_lines = (ta->vis_height -
@@ -1079,7 +1172,7 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 					ta->lines[line].b_start = text +
 							b_off - ta->text.data;
 					ta->lines[line].b_length = 0;
-					ta->lines[line++].width = x;
+					ta->lines[line++].width = 0;
 				}
 
 				if (line > scroll_lines && ta->bar_y == NULL)
@@ -1097,11 +1190,26 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 
 				if (space != text)
 					b_off = space + 1 - text;
+				b_off = textarea_end_line(ta, text, para_end,
+						avail_width, b_off, &x);
+				if (text + b_off == para_end &&
+						*para_end == '\n')
+					hung = true;
 			}
 
 			ta->lines[line].b_start = text - ta->text.data;
 			ta->lines[line].b_length = b_off;
 			ta->lines[line++].width = x;
+			if (hung) {
+				b_off++;
+				hung = false;
+				if (len - b_off == 0) {
+					ta->lines[line].b_start = text +
+							b_off - ta->text.data;
+					ta->lines[line].b_length = 0;
+					ta->lines[line++].width = 0;
+				}
+			}
 
 			if (line > scroll_lines && ta->bar_y == NULL)
 				break;
@@ -1111,7 +1219,7 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 			/* We need to remove a horizontal scrollbar */
 			scrollbar_destroy(ta->bar_x);
 			ta->bar_x = NULL;
-			ta->pad_bottom -= SCROLLBAR_WIDTH;
+			ta->pad_bottom -= ta->bar_width;
 
 			/* Find new max visible lines */
 			scroll_lines = (ta->vis_height - 2 * ta->border_width -
@@ -1130,28 +1238,28 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 			if (ta->bar_x != NULL)
 				scrollbar_make_pair(ta->bar_x,
 						ta->bar_y);
-			ta->pad_right += SCROLLBAR_WIDTH;
+			ta->pad_right += ta->bar_width;
 			restart = true;
 
 		} else if (line <= scroll_lines && ta->bar_y != NULL) {
 			/* Remove vertical scrollbar */
 			scrollbar_destroy(ta->bar_y);
 			ta->bar_y = NULL;
-			ta->pad_right -= SCROLLBAR_WIDTH;
+			ta->pad_right -= ta->bar_width;
 			restart = true;
 		}
 	} while (restart);
 
 	h_extent += ta->pad_left + ta->pad_right -
-			(ta->bar_y != NULL ? SCROLLBAR_WIDTH : 0);
+			(ta->bar_y != NULL ? ta->bar_width : 0);
 	v_extent = line * ta->line_height + ta->pad_top +
 				ta->pad_bottom -
-				(ta->bar_x != NULL ? SCROLLBAR_WIDTH : 0);
+				(ta->bar_x != NULL ? ta->bar_width : 0);
 
 	if (ta->bar_x != NULL) {
 		/* Set horizontal scrollbar extents */
 		int w = ta->vis_width - 2 * ta->border_width -
-				(ta->bar_y != NULL ? SCROLLBAR_WIDTH : 0);
+				(ta->bar_y != NULL ? ta->bar_width : 0);
 		scrollbar_set_extents(ta->bar_x, w, w, h_extent);
 	}
 
@@ -1159,7 +1267,7 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 		/* Set vertical scrollbar extents */
 		int h = ta->vis_height - 2 * ta->border_width;
 		scrollbar_set_extents(ta->bar_y, h,
-				h - (ta->bar_x != NULL ? SCROLLBAR_WIDTH : 0),
+				h - (ta->bar_x != NULL ? ta->bar_width : 0),
 				v_extent);
 	}
 
@@ -1195,7 +1303,8 @@ static bool textarea_reflow_multiline(struct textarea *ta,
 			r->y1 = min(r->y1, (signed)
 					(ta->line_height * (start + 1) +
 					ta->text_y_offset - ta->scroll_y));
-			if (b_start > ta->lines[start].b_start &&
+			if (ta->how.align == TEXTAREA_LEFT &&
+					b_start > ta->lines[start].b_start &&
 					b_start <= b_line_end) {
 				/* Remove unchanged text at start of line
 				 * from redraw region */
@@ -1239,13 +1348,8 @@ static size_t textarea_get_b_off_xy(struct textarea *ta, int x, int y,
 		return 0;
 	}
 
-	x = x - ta->border_width - ta->pad_left +
-			(visible ? ta->scroll_x : 0);
 	y = y - ta->border_width - ta->pad_top +
 			(visible ? ta->scroll_y : 0);
-
-	if (x < 0)
-		x = 0;
 
 	line = y / ta->line_height;
 
@@ -1253,6 +1357,11 @@ static size_t textarea_get_b_off_xy(struct textarea *ta, int x, int y,
 		line = ta->line_count - 1;
 	if (line < 0)
 		line = 0;
+
+	x = x - ta->border_width - ta->pad_left - line_indent(ta, line) +
+			(visible ? ta->scroll_x : 0);
+	if (x < 0)
+		x = 0;
 
 	/* Get byte position */
 	guit->layout->position(&ta->fstyle,
@@ -1443,9 +1552,9 @@ static bool textarea_replace_text_internal(struct textarea *ta, size_t b_start,
 	r->x0 = ta->border_width;
 	r->y0 = ta->border_width;
 	r->x1 = ta->vis_width - ta->border_width -
-			((ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH);
+			((ta->bar_y == NULL) ? 0 : ta->bar_width);
 	r->y1 = ta->vis_height - ta->border_width -
-			((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH);
+			((ta->bar_x == NULL) ? 0 : ta->bar_width);
 
 	/* Early exit if just inserting */
 	if (b_start == b_end && rep != NULL)
@@ -1754,10 +1863,10 @@ static bool textarea_drag_end(struct textarea *ta, browser_mouse_state mouse,
 		if (ta->drag_info.data.scrollbar == ta->bar_x) {
 			x -= ta->border_width;
 			y -= ta->vis_height - ta->border_width -
-					SCROLLBAR_WIDTH;
+					ta->bar_width;
 		} else {
 			x -= ta->vis_width - ta->border_width -
-					SCROLLBAR_WIDTH;
+					ta->bar_width;
 			y -= ta->border_width;
 		}
 		scrollbar_mouse_drag_end(ta->drag_info.data.scrollbar,
@@ -1806,6 +1915,10 @@ static void textarea_setup_text_offsets(struct textarea *ta)
 	ta->line_height = FIXTOINT(FMUL(FLTTOFIX(1.3), FDIV(FMUL(
 			nscss_screen_dpi, FDIV(INTTOFIX(ta->fstyle.size),
 			INTTOFIX(PLOT_STYLE_SCALE))), F_72)));
+	if (ta->how.line_height > 0)
+		ta->line_height = ta->how.line_height;
+	if (ta->line_height < 1)
+		ta->line_height = 1;
 
 	text_y_offset = text_y_offset_baseline = ta->border_width;
 	if (ta->flags & TEXTAREA_MULTILINE) {
@@ -1820,6 +1933,9 @@ static void textarea_setup_text_offsets(struct textarea *ta)
 		text_y_offset_baseline +=
 				(2 * vis_height + ta->line_height + 2) / 4;
 	}
+
+	if (ta->how.line_height > 0)
+		text_y_offset_baseline = text_y_offset + ta->how.baseline;
 
 	ta->text_y_offset = text_y_offset;
 	ta->text_y_offset_baseline = text_y_offset_baseline;
@@ -1892,7 +2008,10 @@ struct textarea *textarea_create(const textarea_flags flags,
 			setup->selected_bg);
 
 	ret->scroll_x = 0;
+	ret->how = (struct textarea_lines) { .wrap = true,
+			.breaks_words = true };
 	ret->scroll_y = 0;
+	ret->bar_width = SCROLLBAR_WIDTH;
 	ret->bar_x = NULL;
 	ret->bar_y = NULL;
 	ret->h_extent = setup->width;
@@ -2024,6 +2143,9 @@ bool textarea_set_text(struct textarea *ta, const char *text)
 		 	return false;
 	}
 
+	ta->last_caret = ta->show->len - 1;
+	if (ta->caret_pos.byte_off != -1)
+		textarea_set_caret_internal(ta, ta->last_caret);
 	return true;
 }
 
@@ -2128,9 +2250,26 @@ bool textarea_set_caret(struct textarea *ta, int caret)
 
 
 /* exported interface, documented in textarea.h */
+void textarea_restore_caret(struct textarea *ta)
+{
+	if (ta->caret_pos.byte_off == -1)
+		textarea_set_caret_internal(ta, ta->last_caret);
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_show_caret(struct textarea *ta)
+{
+	if (ta->caret_pos.byte_off != -1 && ta->sel_start == ta->sel_end)
+		textarea_set_caret_internal(ta, textarea_get_caret(ta));
+}
+
+
+/* exported interface, documented in textarea.h */
 void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		const struct rect *clip, const struct redraw_context *ctx)
 {
+	int indent;
 	int line0, line1, line, left, right, line_y;
 	int text_y_offset, text_y_offset_baseline;
 	unsigned int b_pos, b_len, b_len_part, b_end;
@@ -2140,7 +2279,6 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 	struct rect rect;
 	bool selected = false;
 	plot_font_style_t fstyle;
-	int fsize = ta->fstyle.size;
 	int line_height = ta->line_height;
 	plot_style_t plot_style_fill_bg = {
 		.stroke_type = PLOT_OP_TYPE_NONE,
@@ -2204,17 +2342,19 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		/* Plot border */
 		rect.x0 = x;
 		rect.y0 = y;
-		rect.x1 = x + ta->vis_width;
-		rect.y1 = y + ta->vis_height;
+		rect.x1 = x + (int) (ta->vis_width * scale);
+		rect.y1 = y + (int) (ta->vis_height * scale);
 		ctx->plot->rectangle(ctx, &plot_style_fill_bg, &rect);
 	}
 	if (ta->fstyle.background != NS_TRANSPARENT) {
 		/* Plot background */
 		plot_style_fill_bg.fill_colour = ta->fstyle.background;
-		rect.x0 = x + ta->border_width;
-		rect.y0 = y + ta->border_width;
-		rect.x1 = x + ta->vis_width - ta->border_width;
-		rect.y1 = y + ta->vis_height - ta->border_width;
+		rect.x0 = x + (int) (ta->border_width * scale);
+		rect.y0 = y + (int) (ta->border_width * scale);
+		rect.x1 = x + (int) ((ta->vis_width - ta->border_width) *
+				scale);
+		rect.y1 = y + (int) ((ta->vis_height - ta->border_width) *
+				scale);
 		ctx->plot->rectangle(ctx, &plot_style_fill_bg, &rect);
 	}
 
@@ -2226,9 +2366,9 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		if (r.y0 < y + ta->border_width)
 			r.y0 = y + ta->border_width;
 		if (r.y1 > y + ta->vis_height - ta->border_width -
-				(ta->bar_x != NULL ? SCROLLBAR_WIDTH : 0))
+				(ta->bar_x != NULL ? ta->bar_width : 0))
 			r.y1 = y + ta->vis_height - ta->border_width -
-					(ta->bar_x != NULL ? SCROLLBAR_WIDTH :
+					(ta->bar_x != NULL ? ta->bar_width :
 							0);
 	} else {
 		if (r.x0 < x + ta->border_width * scale)
@@ -2238,10 +2378,10 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		if (r.y0 < y + ta->border_width * scale)
 			r.y0 = y + ta->border_width * scale;
 		if (r.y1 > y + (ta->vis_height - ta->border_width -
-				(ta->bar_x != NULL ? SCROLLBAR_WIDTH : 0)) *
+				(ta->bar_x != NULL ? ta->bar_width : 0)) *
 				scale)
 			r.y1 = y + (ta->vis_height - ta->border_width -
-					(ta->bar_x != NULL ? SCROLLBAR_WIDTH :
+					(ta->bar_x != NULL ? ta->bar_width :
 							0)) * scale;
 	}
 
@@ -2257,14 +2397,14 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		text_y_offset *= scale;
 		text_y_offset_baseline *= scale;
 
-		fsize *= scale;
 		line_height *= scale;
 	}
 
 	plot_style_fill_bg.fill_colour = ta->sel_fstyle.background;
 
 	for (line = line0;
-	     (line <= line1) &&	(y + line * ta->line_height <= r.y1 + ta->scroll_y);
+	     (line <= line1) &&	(y + line * ta->line_height * scale <= r.y1 +
+		     ta->scroll_y * scale);
 	     line++) {
 		if (ta->lines[line].b_length == 0) {
 			b_pos++;
@@ -2277,7 +2417,9 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 		b_len = ta->lines[line].b_length;
 
 		b_end = 0;
-		right = x + ta->border_width + ta->pad_left - ta->scroll_x;
+		indent = ta->pad_left + line_indent(ta, line);
+		indent = (ta->border_width + indent - ta->scroll_x) * scale;
+		right = x + indent;
 
 		line_y = line * ta->line_height - ta->scroll_y;
 
@@ -2294,11 +2436,11 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 						ta->lines[line].b_length) {
 			/* Simple case; no selection on this line */
 			fstyle = ta->fstyle;
-			fstyle.size = fsize;
+			plot_font_style_scale(&fstyle, scale);
 
-			ctx->plot->text(ctx,
+			if (ta->how.hides_text == false) ctx->plot->text(ctx,
 					&fstyle,
-					x + ta->border_width + ta->pad_left - ta->scroll_x,
+					x + indent,
 					y + line_y + text_y_offset_baseline,
 					ta->show->data + ta->lines[line].b_start,
 					ta->lines[line].b_length);
@@ -2335,7 +2477,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 			} else {
 				assert(0);
 			}
-			fstyle.size = fsize;
+			plot_font_style_scale(&fstyle, scale);
 
 			line_text = &(ta->show->data[ta->lines[line].b_start]);
 
@@ -2352,8 +2494,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 				if (scale != 1.0)
 					right *= scale;
 			}
-			right += x + ta->border_width + ta->pad_left -
-					ta->scroll_x;
+			right += x + indent;
 
 			/* set clip rectangle for line part */
 			s = r;
@@ -2390,9 +2531,9 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 			}
 
 			/* draw text */
-			ctx->plot->text(ctx,
+			if (ta->how.hides_text == false) ctx->plot->text(ctx,
 					&fstyle,
-					x + ta->border_width + ta->pad_left - ta->scroll_x,
+					x + indent,
 					y + line_y + text_y_offset_baseline,
 					ta->show->data + ta->lines[line].b_start,
 					ta->lines[line].b_length);
@@ -2428,18 +2569,18 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
 
 	ctx->plot->clip(ctx, clip);
 
-	if (ta->bar_x != NULL) {
+	if (ta->bar_x != NULL && ta->bar_width > 0) {
 		scrollbar_redraw(ta->bar_x,
 				x / scale + ta->border_width,
 				y / scale + ta->vis_height - ta->border_width -
-						SCROLLBAR_WIDTH,
+						ta->bar_width,
 				clip, scale, ctx);
 	}
 
-	if (ta->bar_y != NULL) {
+	if (ta->bar_y != NULL && ta->bar_width > 0) {
 		scrollbar_redraw(ta->bar_y,
 				x / scale + ta->vis_width - ta->border_width -
-						SCROLLBAR_WIDTH,
+						ta->bar_width,
 				y / scale + ta->border_width,
 				clip, scale, ctx);
 	}
@@ -3022,10 +3163,10 @@ static textarea_mouse_status textarea_mouse_scrollbar_action(
 		if (ta->drag_info.data.scrollbar == ta->bar_x) {
 			x -= ta->border_width;
 			y -= ta->vis_height - ta->border_width -
-					SCROLLBAR_WIDTH;
+					ta->bar_width;
 		} else {
 			x -= ta->vis_width - ta->border_width -
-					SCROLLBAR_WIDTH;
+					ta->bar_width;
 			y -= ta->border_width;
 		}
 		return (scrollbar_mouse_action(ta->drag_info.data.scrollbar,
@@ -3037,11 +3178,11 @@ static textarea_mouse_status textarea_mouse_scrollbar_action(
 		/* No drag happening, but mouse input is over scrollbar;
 		 * pass input to scrollbar */
 		sx = x - ta->border_width;
-		sy = y - (ta->vis_height - ta->border_width - SCROLLBAR_WIDTH);
+		sy = y - (ta->vis_height - ta->border_width - ta->bar_width);
 		sl = ta->vis_width - 2 * ta->border_width -
-				(ta->bar_y != NULL ? SCROLLBAR_WIDTH : 0);
+				(ta->bar_y != NULL ? ta->bar_width : 0);
 
-		if (sx >= 0 && sy >= 0 && sx < sl && sy < SCROLLBAR_WIDTH) {
+		if (sx >= 0 && sy >= 0 && sx < sl && sy < ta->bar_width) {
 			return (scrollbar_mouse_action(ta->bar_x, mouse,
 					sx, sy) << 3);
 		}
@@ -3051,11 +3192,11 @@ static textarea_mouse_status textarea_mouse_scrollbar_action(
 	if (ta->bar_y != NULL && ta->drag_info.type == TEXTAREA_DRAG_NONE) {
 		/* No drag happening, but mouse input is over scrollbar;
 		 * pass input to scrollbar */
-		sx = x - (ta->vis_width - ta->border_width - SCROLLBAR_WIDTH);
+		sx = x - (ta->vis_width - ta->border_width - ta->bar_width);
 		sy = y - ta->border_width;
 		sl = ta->vis_height - 2 * ta->border_width;
 
-		if (sx >= 0 && sy >= 0 && sx < SCROLLBAR_WIDTH && sy < sl) {
+		if (sx >= 0 && sy >= 0 && sx < ta->bar_width && sy < sl) {
 			return (scrollbar_mouse_action(ta->bar_y, mouse,
 					sx, sy) << 3);
 		}
@@ -3170,9 +3311,9 @@ textarea_mouse_status textarea_mouse_action(struct textarea *ta,
 		b_end = b_off;
 
 		w = ta->vis_width - ta->border_width -
-				((ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH);
+				((ta->bar_y == NULL) ? 0 : ta->bar_width);
 		h = ta->vis_height - ta->border_width -
-				((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH);
+				((ta->bar_x == NULL) ? 0 : ta->bar_width);
 
 		/* selection auto-scroll */
 		if (x < ta->border_width)
@@ -3231,9 +3372,9 @@ bool textarea_clear_selection(struct textarea *ta)
 			ta->line_height * line_start +
 			ta->text_y_offset - ta->scroll_y);
 	msg.data.redraw.x1 = ta->vis_width - ta->border_width -
-			((ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH);
+			((ta->bar_y == NULL) ? 0 : ta->bar_width);
 	msg.data.redraw.y1 = min(ta->vis_height - ta->border_width -
-			((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH),
+			((ta->bar_x == NULL) ? 0 : ta->bar_width),
 			ta->line_height * line_end + ta->text_y_offset +
 			ta->line_height - ta->scroll_y);
 
@@ -3254,10 +3395,10 @@ bool textarea_clear_selection(struct textarea *ta)
 			.y0 = ta->border_width,
 			.x1 = ta->vis_width - ta->border_width -
 					((ta->bar_y == NULL) ?
-					0 : SCROLLBAR_WIDTH),
+					0 : ta->bar_width),
 			.y1 = ta->vis_height - ta->border_width -
 					((ta->bar_x == NULL) ?
-					0 : SCROLLBAR_WIDTH)
+					0 : ta->bar_width)
 		};
 		msg.ta = ta;
 		msg.type = TEXTAREA_MSG_CARET_UPDATE;
@@ -3333,6 +3474,25 @@ void textarea_set_dimensions(struct textarea *ta, int width, int height)
 
 
 /* exported interface, documented in textarea.h */
+void textarea_get_scroll(struct textarea *ta, int *x, int *y,
+		int *width, int *height)
+{
+	*x = ta->scroll_x;
+	*y = ta->scroll_y;
+	*width = ta->h_extent;
+	*height = ta->v_extent;
+}
+
+
+/* exported interface, documented in textarea.h */
+void textarea_set_lines(struct textarea *ta, const struct textarea_lines *how)
+{
+	ta->how = *how;
+	ta->bar_width = how->hides_bars ? 0 : SCROLLBAR_WIDTH;
+}
+
+
+/* exported interface, documented in textarea.h */
 void textarea_set_layout(
 		struct textarea *ta,
 		const plot_font_style_t *fstyle,
@@ -3345,8 +3505,8 @@ void textarea_set_layout(
 	ta->vis_width = width;
 	ta->vis_height = height;
 	ta->pad_top = top;
-	ta->pad_right = right + ((ta->bar_y == NULL) ? 0 : SCROLLBAR_WIDTH);
-	ta->pad_bottom = bottom + ((ta->bar_x == NULL) ? 0 : SCROLLBAR_WIDTH);
+	ta->pad_right = right + ((ta->bar_y == NULL) ? 0 : ta->bar_width);
+	ta->pad_bottom = bottom + ((ta->bar_x == NULL) ? 0 : ta->bar_width);
 	ta->pad_left = left;
 
 	textarea_set_text_style(ta, fstyle,
@@ -3397,4 +3557,58 @@ bool textarea_scroll(struct textarea *ta, int scrx, int scry)
 	}
 
 	return handled_scroll;
+}
+
+/* exported interface, documented in textarea.h */
+void textarea_redraw_hint(struct textarea *ta, const char *text,
+		const plot_font_style_t *style, int x, int y, float scale,
+		const struct rect *clip, const struct redraw_context *ctx)
+{
+	plot_font_style_t scaled = *style;
+	struct rect r = { x, y, x + ta->vis_width * scale, y +
+			ta->vis_height * scale };
+	int space = ta->vis_width - 2 * ta->border_width - ta->pad_left -
+			ta->pad_right;
+	int line_y = ta->text_y_offset_baseline, width, left, end = ta->vis_height;
+	size_t length, fits, next;
+
+	if (ta->show->len > 1 || space <= 0)
+		return;
+	r.x0 = max(r.x0, clip->x0);
+	r.y0 = max(r.y0, clip->y0);
+	r.x1 = min(r.x1, clip->x1);
+	r.y1 = min(r.y1, clip->y1);
+	if (r.x0 >= r.x1 || r.y0 >= r.y1 ||
+			ctx->plot->clip(ctx, &r) != NSERROR_OK)
+		return;
+	plot_font_style_scale(&scaled, scale);
+	for (; *text != '\0' && line_y < end + ta->line_height; text += next) {
+		length = strcspn(text, "\n");
+		next = fits = length;
+		if ((ta->flags & TEXTAREA_MULTILINE) && length > 0 &&
+				guit->layout->split(style, text, length, space,
+				&fits, &width) == NSERROR_OK && fits > 0 &&
+				fits < length)
+			next = fits;
+		else
+			fits = length;
+		if (guit->layout->width(style, text, fits, &width) !=
+				NSERROR_OK)
+			break;
+		left = ta->border_width + ta->pad_left;
+		if (ta->how.align != TEXTAREA_LEFT)
+			left += max(ta->how.align == TEXTAREA_CENTER ? (space -
+					width) / 2 : space - width, 0);
+		if (fits > 0)
+			ctx->plot->text(ctx, &scaled, x + left * scale, y +
+					line_y * scale, text, fits);
+		while (text[next] == ' ')
+			next++;
+		if (text[next] == '\n')
+			next++;
+		if ((ta->flags & TEXTAREA_MULTILINE) == 0)
+			break;
+		line_y += ta->line_height;
+	}
+	ctx->plot->clip(ctx, clip);
 }

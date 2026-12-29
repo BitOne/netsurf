@@ -164,3 +164,83 @@ static const plot_font_style_t plot_style_font_static = {
 };
 plot_font_style_t const * const plot_style_font = &plot_style_font_static;
 
+/* exported function documented in netsurf/plot_style.h */
+void plot_font_wanted(int weight, plot_font_flags_t flags,
+		const struct plot_font_details *details,
+		struct plot_font_want *want)
+{
+	want->weight = weight;
+	want->italic = (flags & FONTF_ITALIC) != 0;
+	want->angle = 0;
+	if ((flags & FONTF_OBLIQUE) != 0)
+		want->angle = details == NULL ? 14 : details->angle;
+	want->width = details == NULL ? 100 : details->stretch;
+}
+
+/** Tell how badly the weight of a font fits, less than 8192. */
+static int misfit_weight(const struct plot_font_face *face, int weight)
+{
+	int below = weight - face->weight_max;
+	int above = face->weight_min - weight;
+
+	if (below <= 0 && above <= 0)
+		return 0;
+	if (weight >= 400 && weight <= 500) {
+		if (above > 0 && face->weight_min <= 500)
+			return above;
+		return below > 0 ? 1000 + below : 3000 + above;
+	}
+	if (weight < 400)
+		return below > 0 ? below : 2000 + above;
+	return above > 0 ? above : 2000 + below;
+}
+
+/** Tell how far a range is from a value, a part of it on one side first. */
+static int misfit_range(float least, float most, float value, bool above)
+{
+	if (value >= least && value <= most)
+		return 0;
+	if (value < least)
+		return (least - value) * 8 + (above ? 1 : 16384);
+	return (value - most) * 8 + (above ? 16384 : 1);
+}
+
+/** Tell how badly the slant of a font fits, less than 262144. */
+static int misfit_slant(const struct plot_font_face *face,
+		const struct plot_font_want *want)
+{
+	bool upright = face->italic == false && face->angle_min == 0 &&
+			face->angle_max == 0;
+	float angle = want->italic ? 14 : want->angle;
+	int misfit;
+
+	if (want->italic && face->italic)
+		return 0;
+	if (angle == 0) {
+		if (face->italic)
+			return 100000;
+		return misfit_range(face->angle_min, face->angle_max, 0,
+				true);
+	}
+	if (face->italic)
+		return want->italic ? 100000 : 250000;
+	if (upright)
+		return 200000;
+	if (angle < 0)
+		return 1 + misfit_range(-face->angle_max, -face->angle_min,
+				-angle, angle <= -11);
+	misfit = misfit_range(face->angle_min, face->angle_max, angle,
+			angle >= 11);
+	return misfit + 1 + (face->angle_max < 0 ? 50000 : 0);
+}
+
+/* exported function documented in netsurf/plot_style.h */
+int64_t plot_font_misfit(const struct plot_font_face *face,
+		const struct plot_font_want *want)
+{
+	int width = misfit_range(face->width_min, face->width_max,
+			want->width, want->width > 100);
+
+	return ((int64_t) width << 32) + ((int64_t) misfit_slant(face, want)
+			<< 13) + misfit_weight(face, want->weight);
+}

@@ -239,14 +239,14 @@ void netsurf_exit(void)
 	NSLOG(netsurf, INFO, "Finalising page-info module");
 	page_info_fini();
 
-	NSLOG(netsurf, INFO, "Finalising JavaScript");
-	js_finalise();
-
 	NSLOG(netsurf, INFO, "Finalising Web Search");
 	search_web_finalise();
 
 	NSLOG(netsurf, INFO, "Finalising high-level cache");
 	hlcache_finalise();
+
+	NSLOG(netsurf, INFO, "Finalising JavaScript");
+	js_finalise();
 
 	NSLOG(netsurf, INFO, "Closing fetches");
 	fetcher_quit();

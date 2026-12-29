@@ -64,10 +64,10 @@ NSOPTION_STRING(http_proxy_noproxy, "localhost")
 NSOPTION_INTEGER(treeview_font_size, 110)
 
 /** Default font size (unit: 0.1pt) */
-NSOPTION_INTEGER(font_size, 128)
+NSOPTION_INTEGER(font_size, 120)
 
 /** Minimum font size. */
-NSOPTION_INTEGER(font_min_size, 85)
+NSOPTION_INTEGER(font_min_size, 7)
 
 /** Default sans serif font */
 NSOPTION_STRING(font_sans, NULL)
@@ -103,6 +103,12 @@ NSOPTION_INTEGER(disc_cache_age, 28)
 
 /** Whether to block advertisements */
 NSOPTION_BOOL(block_advertisements, false)
+
+/** Whether to ask sites for the version for phones */
+NSOPTION_BOOL(mobile_sites, false)
+
+/** size of pages in 1/1000, multiplied with the option scale */
+NSOPTION_INTEGER(page_zoom, 1000)
 
 /** Control popups e.g. noniteractive opening windows with window.open */
 NSOPTION_BOOL(disable_popups, false)

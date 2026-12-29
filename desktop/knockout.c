@@ -530,7 +530,17 @@ knockout_plot_rectangle(const struct redraw_context *ctx,
 	int kx0, ky0, kx1, ky1;
 	nserror res = NSERROR_OK;
 
-	if (pstyle->fill_type != PLOT_OP_TYPE_NONE) {
+	if (pstyle->fill_type != PLOT_OP_TYPE_NONE &&
+			pstyle->fill_clear != 0) {
+		/* what is below shows through, nothing is knocked out */
+		knockout_entries[knockout_entry_cur].data.rectangle.r = *rect;
+		knockout_entries[knockout_entry_cur].data.rectangle.plot_style = *pstyle;
+		knockout_entries[knockout_entry_cur].data.rectangle.plot_style.stroke_type = PLOT_OP_TYPE_NONE;
+		knockout_entries[knockout_entry_cur].type = KNOCKOUT_PLOT_RECTANGLE;
+		if (++knockout_entry_cur >= KNOCKOUT_ENTRIES) {
+			res = knockout_plot_flush(ctx);
+		}
+	} else if (pstyle->fill_type != PLOT_OP_TYPE_NONE) {
 		/* filled draw */
 
 		/* get our bounds */
@@ -1006,6 +1016,15 @@ bool knockout_plot_end(const struct redraw_context *ctx)
 }
 
 
+/** Read pixels, after all that waits to be drawn. */
+static nserror knockout_plot_read(const struct redraw_context *ctx,
+		const struct rect *area, uint32_t *pixels, int stride)
+{
+	knockout_plot_flush(ctx);
+	return real_plot.read == NULL ? NSERROR_NOT_IMPLEMENTED :
+			real_plot.read(ctx, area, pixels, stride);
+}
+
 /**
  * knockout plotter operation table
  */
@@ -1022,5 +1041,6 @@ const struct plotter_table knockout_plotters = {
 	.group_end = knockout_plot_group_end,
 	.flush = knockout_plot_flush,
 	.path = knockout_plot_path,
+	.read = knockout_plot_read,
 	.option_knockout = true,
 };

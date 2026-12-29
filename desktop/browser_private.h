@@ -207,6 +207,8 @@ struct browser_window {
 
 	struct scrollbar *scroll_x;  /**< Horizontal scroll. */
 	struct scrollbar *scroll_y;  /**< Vertical scroll. */
+	bool still_x; /**< only scripts scroll sideways, there is no bar */
+	bool still_y; /**< only scripts scroll up and down, there is no bar */
 
 	/** scale of window contents */
 	float scale;
@@ -247,7 +249,13 @@ struct browser_window {
 
 	/** [iframe_count] iframes */
 	int iframe_count;
-	struct browser_window *iframes;
+	struct browser_window **iframes;
+	/** element of an inline frame in the document of the parent */
+	struct dom_node *node;
+	/** address that the element of the inline frame asked for */
+	struct nsurl *frame_url;
+	/** the document of the frame is not loaded yet */
+	bool frame_loading;
 
 	/** browser window child of root browser window which has input focus */
 	struct browser_window *focus;

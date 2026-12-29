@@ -24,9 +24,59 @@
 #ifndef NETSURF_DESKTOP_FRAMES_H_
 #define NETSURF_DESKTOP_FRAMES_H_
 
+#include <stdbool.h>
+
 struct scrollbar_msg_data;
 struct content_html_iframe;
 struct content_html_frames;
+
+/**
+ * Get the width that the scroll bar of the main window takes.
+ *
+ * \param bw  The browser window, may be NULL
+ * \return Width in pixels, 0 for a frame
+ */
+int browser_window_bar_size(struct browser_window *bw);
+
+/**
+ * Get the size of an inline frame, with its scrollbars.
+ *
+ * \param bw      The window
+ * \param width   Updated to the width
+ * \param height  Updated to the height
+ * \return false if the window is not an inline frame
+ */
+bool browser_window_frame_size(struct browser_window *bw, int *width,
+		int *height);
+
+/**
+ * Give an inline frame the size of its box, before the page is shown.
+ *
+ * \param bw   The window of the frame
+ * \param box  Its box in the page around it
+ * \return true if the size changed
+ */
+bool browser_window_fit_frame(struct browser_window *bw, struct box *box);
+
+/**
+ * Tell the window of an inline frame that its box goes away.
+ *
+ * \param window  The window of the frame
+ */
+void browser_window_forget_box(struct browser_window *window);
+
+/**
+ * Get the window of a frame element of a page that may still load.
+ *
+ * A frame that has no window yet gets one with a blank page.
+ *
+ * \param bw    The window of the page
+ * \param node  The frame element
+ * \param make  Make a window if there is none
+ * \return the window, or NULL
+ */
+struct browser_window *browser_window_early_frame(struct browser_window *bw,
+		struct dom_node *node, bool make);
 
 /**
  * Create and open iframes for a browser window.
@@ -82,5 +132,11 @@ void browser_window_scroll_callback(void *client_data,
  * \param  bw    The browser window
  */
 void browser_window_handle_scrollbars(struct browser_window *bw);
+
+/** Whether an inline frame of the window still loads its document. */
+bool browser_window_frames_loading(struct browser_window *bw);
+
+/** Tell the parent of an inline frame that the document has loaded. */
+void browser_window_loaded(struct browser_window *bw);
 
 #endif

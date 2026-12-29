@@ -48,6 +48,14 @@ struct bitmap;
  */
 nserror browser_window_history_back(struct browser_window *bw, bool new_window);
 
+/**
+ * Change the address of the current entry of the history
+ *
+ * \param bw   browser window with history object
+ * \param url  the address that a script gave to the page
+ */
+void browser_window_history_set_url(struct browser_window *bw, struct nsurl *url);
+
 
 /**
  * Go forward in the history.

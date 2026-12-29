@@ -29,10 +29,13 @@
 #include <time.h>
 #include <math.h>
 
+#include "utils/corestrings.h"
 #include "utils/log.h"
 #include "utils/utils.h"
 #include "netsurf/content.h"
 #include "content/hlcache.h"
+#include <dom/dom.h>
+#include "html/rebuild.h"
 #include "html/html.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
@@ -43,6 +46,7 @@
 
 /** maximum frame resize margin */
 #define FRAME_RESIZE 6
+#define WINDOW_BAR_WIDTH 18
 
 static bool browser_window_resolve_frame_dimension(struct browser_window *bw,
 		struct browser_window *sibling, int x, int y, bool width,
@@ -60,7 +64,9 @@ void browser_window_scroll_callback(void *client_data,
 	switch(scrollbar_data->msg) {
 	case SCROLLBAR_MSG_MOVED:
 		if (bw->browser_window_type == BROWSER_WINDOW_IFRAME) {
-			html_redraw_a_box(bw->parent->current_content, bw->box);
+			if (bw->box != NULL)
+				html_redraw_a_box(bw->parent->current_content,
+						bw->box);
 		} else {
 			struct rect rect;
 
@@ -101,10 +107,15 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 	struct hlcache_handle *h = bw->current_content;
 	bool scroll_x;
 	bool scroll_y;
+	bool still_x, still_y;
 	int c_width = 0;
 	int c_height = 0;
 
 	assert(!bw->window); /* Core-handled windows only */
+
+	browser_window_is_still(bw, &still_x, &still_y);
+	if (bw->scrolling == BW_SCROLLING_NO)
+		still_x = still_y = true;
 
 	if (h != NULL) {
 		c_width  = content_get_width(h);
@@ -114,14 +125,13 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 	if (bw->scrolling == BW_SCROLLING_YES) {
 		scroll_x = true;
 		scroll_y = true;
-	} else if (bw->scrolling == BW_SCROLLING_AUTO &&
-			bw->current_content) {
+	} else if (bw->current_content) {
 		int bw_width = bw->width;
 		int bw_height = bw->height;
 
 		/* subtract existing scrollbar width */
-		bw_width -= bw->scroll_y ? SCROLLBAR_WIDTH : 0;
-		bw_height -= bw->scroll_x ? SCROLLBAR_WIDTH : 0;
+		bw_width -= bw->scroll_y && !still_y ? SCROLLBAR_WIDTH : 0;
+		bw_height -= bw->scroll_x && !still_x ? SCROLLBAR_WIDTH : 0;
 
 		scroll_y = (c_height > bw_height) ? true : false;
 		scroll_x = (c_width > bw_width) ? true : false;
@@ -130,6 +140,8 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 		scroll_x = false;
 		scroll_y = false;
 	}
+	bw->still_x = still_x;
+	bw->still_y = still_y;
 
 	if (!scroll_x && bw->scroll_x != NULL) {
 		scrollbar_destroy(bw->scroll_x);
@@ -143,7 +155,7 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 
 	if (scroll_y) {
 		int length = bw->height;
-		int visible = bw->height - (scroll_x ? SCROLLBAR_WIDTH : 0);
+		int visible = bw->height - (scroll_x && !still_x ? SCROLLBAR_WIDTH : 0);
 
 		if (bw->scroll_y == NULL) {
 			/* create vertical scrollbar */
@@ -160,7 +172,7 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 	}
 
 	if (scroll_x) {
-		int length = bw->width - (scroll_y ? SCROLLBAR_WIDTH : 0);
+		int length = bw->width - (scroll_y && !still_y ? SCROLLBAR_WIDTH : 0);
 		int visible = length;
 
 		if (bw->scroll_x == NULL) {
@@ -177,113 +189,259 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
 		}
 	}
 
-	if (scroll_x && scroll_y)
+	if (scroll_x && scroll_y && !still_x && !still_y)
 		scrollbar_make_pair(bw->scroll_x, bw->scroll_y);
 }
 
 /* exported function documented in desktop/frames.h */
 nserror browser_window_invalidate_iframe(struct browser_window *bw)
 {
-	html_redraw_a_box(bw->parent->current_content, bw->box);
+	if (bw->box != NULL)
+		html_redraw_a_box(bw->parent->current_content, bw->box);
 	return NSERROR_OK;
+}
+
+/**
+ * Join the window of an inline frame and its box. Those that they were joined
+ * with before are let go, so that none keeps a pointer to one that is freed.
+ *
+ * \param window  the window
+ * \param box     the box, or NULL if the frame has none
+ */
+static void browser_window_join_box(struct browser_window *window,
+		struct box *box)
+{
+	if (window->box != NULL && window->box->iframe == window)
+		window->box->iframe = NULL;
+	window->box = box;
+	if (box == NULL)
+		return;
+	if (box->iframe != NULL && box->iframe->box == box)
+		box->iframe->box = NULL;
+	window->box = box;
+	box->iframe = window;
+}
+
+/* exported function documented in desktop/frames.h */
+void browser_window_forget_box(struct browser_window *window)
+{
+	browser_window_join_box(window, NULL);
+}
+
+/** Destroy the window of an inline frame. */
+static void browser_window_free_iframe(struct browser_window *window)
+{
+	browser_window_join_box(window, NULL);
+	browser_window_destroy_internal(window);
+	if (window->node != NULL)
+		dom_node_unref(window->node);
+	if (window->frame_url != NULL)
+		nsurl_unref(window->frame_url);
+	free(window);
+}
+
+/** Make the window of an inline frame. */
+static struct browser_window *new_iframe(struct browser_window *bw,
+		dom_node *node)
+{
+	struct browser_window *window = calloc(1, sizeof(*window));
+
+	if (window == NULL)
+		return NULL;
+	browser_window_initialise_common(BW_CREATE_NONE, window, NULL);
+	window->browser_window_type = BROWSER_WINDOW_IFRAME;
+	window->no_resize = true;
+	window->node = dom_node_ref(node);
+	window->parent = bw;
+	window->scale = bw->scale;
+	return window;
+}
+
+/* exported function documented in desktop/frames.h */
+struct browser_window *browser_window_early_frame(struct browser_window *bw,
+		dom_node *node, bool make)
+{
+	struct browser_window *window, **all;
+	int i;
+
+	for (i = 0; i < bw->iframe_count; i++)
+		if (bw->iframes[i]->node == node)
+			return bw->iframes[i];
+	if (make == false)
+		return NULL;
+	all = realloc(bw->iframes, (bw->iframe_count + 2) * sizeof(*all));
+	if (all == NULL)
+		return NULL;
+	bw->iframes = all;
+	window = new_iframe(bw, node);
+	if (window == NULL)
+		return NULL;
+	browser_window_set_dimensions(window, 300, 150);
+	all[bw->iframe_count++] = window;
+	window->frame_url = nsurl_ref(corestring_nsurl_about_blank);
+	window->frame_loading = true;
+	if (browser_window_navigate(window, window->frame_url, NULL,
+			BW_NAVIGATE_UNVERIFIABLE, NULL, NULL, NULL) !=
+			NSERROR_OK)
+		window->frame_loading = false;
+	return window;
 }
 
 /* exported function documented in desktop/frames.h */
 nserror browser_window_create_iframes(struct browser_window *bw)
 {
-	nserror ret = NSERROR_OK;
-	struct browser_window *window;
-	struct content_html_iframe *cur;
+	struct content_html_iframe *list, *cur;
+	struct browser_window **old = bw->iframes, *window;
+	int old_count = bw->iframe_count, count = 0, index = 0, i;
 	struct rect rect;
-	int iframes = 0;
-	int index;
-	struct content_html_iframe *iframe;
 
-	bw->iframe_count = 0;
-
-	/* only html contents can have iframes */
-	if (content_get_type(bw->current_content) != CONTENT_HTML) {
+	if (content_get_type(bw->current_content) != CONTENT_HTML)
 		return NSERROR_OK;
-	}
 
-	/* obtain the iframes for this content */
-	iframe = html_get_iframe(bw->current_content);
-	if (iframe == NULL) {
+	list = html_get_iframe(bw->current_content);
+	for (cur = list; cur != NULL; cur = cur->next)
+		count++;
+	if (count == 0 && old_count == 0)
 		return NSERROR_OK;
-	}
 
-	/* Count iframe list and allocate enough space within the
-	 * browser window.
-	 */
-	for (cur = iframe; cur; cur = cur->next) {
-		iframes++;
-	}
-	bw->iframes = calloc(iframes, sizeof(*bw));
-	if (!bw->iframes) {
+	bw->iframes = calloc(count + 1, sizeof(*bw->iframes));
+	if (bw->iframes == NULL) {
+		bw->iframes = old;
 		return NSERROR_NOMEM;
 	}
-	bw->iframe_count = iframes;
 
-	index = 0;
-	for (cur = iframe; cur; cur = cur->next) {
-		window = &(bw->iframes[index++]);
-
-		/* Initialise common parts */
-		browser_window_initialise_common(BW_CREATE_NONE,
-				window, NULL);
-
-		/* window characteristics */
-		window->browser_window_type = BROWSER_WINDOW_IFRAME;
+	for (cur = list; cur != NULL; cur = cur->next) {
+		window = NULL;
+		for (i = 0; i < old_count; i++) {
+			if (old[i] != NULL && old[i]->node == cur->node) {
+				window = old[i];
+				old[i] = NULL;
+			}
+		}
+		if (window == NULL) {
+			window = new_iframe(bw, cur->node);
+			if (window == NULL)
+				break;
+		}
 		window->scrolling = cur->scrolling;
 		window->border = cur->border;
 		window->border_colour = cur->border_colour;
-		window->no_resize = true;
 		window->margin_width = cur->margin_width;
 		window->margin_height = cur->margin_height;
-		window->scale = bw->scale;
-		if (cur->name != NULL) {
-			window->name = strdup(cur->name);
-			if (window->name == NULL) {
-				free(bw->iframes) ;
-				bw->iframes = 0;
-				bw->iframe_count = 0;
-				return NSERROR_NOMEM;
+		free(window->name);
+		window->name = cur->name != NULL ? strdup(cur->name) : NULL;
+		browser_window_join_box(window, cur->box);
+		if (cur->box != NULL) {
+			if (cur->box->width != UNKNOWN_WIDTH) {
+				box_bounds(cur->box, &rect);
+				browser_window_set_position(window, rect.x0,
+						rect.y0);
+				browser_window_set_dimensions(window,
+						rect.x1 - rect.x0,
+						rect.y1 - rect.y0);
 			}
 		}
-
-		/* linking */
-		window->box = cur->box;
-		window->parent = bw;
-		window->box->iframe = window;
-
-		/* iframe dimensions */
-		box_bounds(window->box, &rect);
-
-		browser_window_set_position(window, rect.x0, rect.y0);
-		browser_window_set_dimensions(window, rect.x1 - rect.x0,
-				rect.y1 - rect.y0);
+		bw->iframes[index++] = window;
 	}
+	bw->iframe_count = index;
 
-	/* calculate dimensions */
+	for (i = 0; i < old_count; i++) {
+		if (old[i] != NULL)
+			browser_window_free_iframe(old[i]);
+	}
+	free(old);
+
 	browser_window_update_extent(bw);
 	browser_window_recalculate_iframes(bw);
 
 	index = 0;
-	for (cur = iframe; cur; cur = cur->next) {
-		window = &(bw->iframes[index++]);
-		if (cur->url) {
-			/* fetch iframe's content */
-			ret = browser_window_navigate(window,
-				cur->url,
+	for (cur = list; cur != NULL && index < bw->iframe_count;
+			cur = cur->next) {
+		window = bw->iframes[index++];
+		if (cur->url == NULL || (window->frame_url != NULL &&
+				nsurl_compare(window->frame_url, cur->url,
+				NSURL_COMPLETE)))
+			continue;
+		if (window->frame_url != NULL)
+			nsurl_unref(window->frame_url);
+		window->frame_url = nsurl_ref(cur->url);
+		window->frame_loading = true;
+		if (browser_window_navigate(window, cur->url,
 				hlcache_handle_get_url(bw->current_content),
-				BW_NAVIGATE_UNVERIFIABLE,
-				NULL,
-				NULL,
-				bw->current_content);
-		}
+				BW_NAVIGATE_UNVERIFIABLE, NULL, NULL,
+				bw->current_content) != NSERROR_OK)
+			window->frame_loading = false;
 	}
 
-	return ret;
+	return NSERROR_OK;
+}
+
+/* exported function documented in desktop/frames.h */
+int browser_window_bar_size(struct browser_window *bw)
+{
+	int width, height;
+
+	if (bw == NULL || bw->window == NULL)
+		return 0;
+	if (bw->scale == 1.0)
+		return WINDOW_BAR_WIDTH;
+	browser_window_get_dimensions(bw, &width, &height);
+	return (int) ((width + WINDOW_BAR_WIDTH) / bw->scale + 0.01) -
+			(int) (width / bw->scale);
+}
+
+/* exported function documented in desktop/frames.h */
+bool browser_window_frame_size(struct browser_window *bw, int *width,
+		int *height)
+{
+	if (bw->browser_window_type != BROWSER_WINDOW_IFRAME)
+		return false;
+	*width = bw->width;
+	*height = bw->height;
+	return true;
+}
+
+/* exported function documented in desktop/frames.h */
+bool browser_window_fit_frame(struct browser_window *bw, struct box *box)
+{
+	struct rect rect;
+
+	if (bw->browser_window_type != BROWSER_WINDOW_IFRAME ||
+			box->width == UNKNOWN_WIDTH)
+		return false;
+	box_bounds(box, &rect);
+	if (rect.x1 - rect.x0 == bw->width && rect.y1 - rect.y0 == bw->height)
+		return false;
+	browser_window_set_dimensions(bw, rect.x1 - rect.x0,
+			rect.y1 - rect.y0);
+	if (bw->current_content != NULL && (content_get_status(
+			bw->current_content) == CONTENT_STATUS_READY ||
+			content_get_status(bw->current_content) ==
+			CONTENT_STATUS_DONE))
+		browser_window_reformat(bw, false, bw->width, bw->height);
+	return true;
+}
+
+/* exported function documented in desktop/frames.h */
+bool browser_window_frames_loading(struct browser_window *bw)
+{
+	int i;
+
+	for (i = 0; i < bw->iframe_count; i++)
+		if (bw->iframes[i]->frame_loading)
+			return true;
+	return false;
+}
+
+/* exported function documented in desktop/frames.h */
+void browser_window_loaded(struct browser_window *bw)
+{
+	if (bw->browser_window_type != BROWSER_WINDOW_IFRAME ||
+			bw->frame_loading == false || bw->parent == NULL)
+		return;
+	bw->frame_loading = false;
+	if (bw->parent->current_content != NULL)
+		html_frame_loaded(bw->parent->current_content, bw->node);
 }
 
 
@@ -294,7 +452,7 @@ void browser_window_recalculate_iframes(struct browser_window *bw)
 	int index;
 
 	for (index = 0; index < bw->iframe_count; index++) {
-		window = &(bw->iframes[index]);
+		window = bw->iframes[index];
 
 		if (window != NULL) {
 			browser_window_handle_scrollbars(window);
@@ -306,20 +464,16 @@ void browser_window_recalculate_iframes(struct browser_window *bw)
 /* exported function documented in desktop/frames.h */
 nserror browser_window_destroy_iframes(struct browser_window *bw)
 {
-	int i;
+	struct browser_window **list = bw->iframes;
+	int count = bw->iframe_count, i;
 
-	if (bw->iframes != NULL) {
-		for (i = 0; i < bw->iframe_count; i++) {
-			if (bw->iframes[i].box != NULL) {
-				bw->iframes[i].box->iframe = NULL;
-				bw->iframes[i].box = NULL;
-			}
-			browser_window_destroy_internal(&bw->iframes[i]);
-		}
-		free(bw->iframes);
-		bw->iframes = NULL;
-		bw->iframe_count = 0;
+	bw->iframes = NULL;
+	bw->iframe_count = 0;
+	for (i = 0; i < count; i++) {
+		browser_window_free_iframe(list[i]);
 	}
+	free(list);
+
 	return NSERROR_OK;
 }
 
@@ -1028,7 +1182,7 @@ static bool browser_window_resize_frames(struct browser_window *bw,
 	}
 	if (bw->iframes) {
 		for (i = 0; i < bw->iframe_count; i++)
-			if (browser_window_resize_frames(&bw->iframes[i],
+			if (browser_window_resize_frames(bw->iframes[i],
 					mouse, x, y, pointer))
 				return true;
 	}
