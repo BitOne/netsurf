@@ -22,9 +22,11 @@
  * Implementation of HTML content DOM event handling.
  */
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <dom/dom.h>
+#include <dom/core/script.h>
 #include <dom/walk.h>
 
 #include "utils/config.h"
@@ -39,14 +41,21 @@
 #include "javascript/js.h"
 
 #include "netsurf/bitmap.h"
+#include "netsurf/misc.h"
+#include "desktop/gui_internal.h"
 
+#include "html/styles.h"
 #include "html/private.h"
+#include "html/image_source.h"
+#include "html/lazy_image.h"
 #include "html/object.h"
 #include "html/css.h"
+#include "html/events.h"
 #include "html/box.h"
 #include "html/box_construct.h"
 #include "html/form_internal.h"
 #include "html/dom_event.h"
+#include "html/rebuild.h"
 
 
 /**
@@ -124,16 +133,18 @@ static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
 	dom_string *src;
 	nsurl *url;
 	nserror err;
-	dom_exception exc;
+	float density;
 	bool success;
 
 	/* Do nothing if foreground images are disabled */
 	if (nsoption_bool(foreground_images) == false) {
 		return true;
 	}
+	if (html_image_is_lazy(htmlc, node))
+		return true;
 
-	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
-	if (exc != DOM_NO_ERR || src == NULL) {
+	src = html_image_source(htmlc, node, &density);
+	if (src == NULL) {
 		return true;
 	}
 
@@ -261,6 +272,9 @@ dom_SCRIPT_showed_up(html_content *htmlc, dom_html_script_element *script)
 	dom_hubbub_error res;
 	bool within;
 
+	if (htmlc->xml && htmlc->parse_completed == false)
+		return;
+
 	if (!htmlc->enable_scripting) {
 		NSLOG(netsurf, INFO, "Encountered a script, but scripting is off, ignoring");
 		return;
@@ -290,6 +304,8 @@ dom_SCRIPT_showed_up(html_content *htmlc, dom_html_script_element *script)
 		return;
 	}
 
+	if (html_run_module(htmlc, (dom_node *) script))
+		return;
 	res = html_process_script(htmlc, (dom_node *) script);
 	if (res == DOM_HUBBUB_OK) {
 		NSLOG(netsurf, DEEPDEBUG, "Inserted script has finished running");
@@ -558,6 +574,79 @@ static bool html_process_title(html_content *c, dom_node *node)
 }
 
 
+/** Use a style element that was put into the document. */
+static void style_showed_up(html_content *htmlc, dom_node *node)
+{
+	bool full = false;
+
+	html_css_process_style(htmlc, node);
+	if (dom_node_has_child_nodes(node, &full) == DOM_NO_ERR && full)
+		html_css_update_style(htmlc, node);
+}
+
+/** Run the queued scripts when no insertion of the engine did it. */
+static void run_queued_scripts(void *pw)
+{
+	html_run_inserted_scripts(pw);
+}
+
+/**
+ * Queue a script that was added to a tree. It runs when the insertion is over,
+ * because the document cannot change during a mutation event.
+ */
+static void queue_script(html_content *htmlc, dom_node *node)
+{
+	struct html_inserted_script *entry, **end = &htmlc->inserted_scripts;
+
+	entry = malloc(sizeof(*entry));
+	if (entry == NULL)
+		return;
+	entry->node = dom_node_ref(node);
+	entry->next = NULL;
+	while (*end != NULL)
+		end = &(*end)->next;
+	*end = entry;
+	guit->misc->schedule(0, run_queued_scripts, htmlc);
+}
+
+/** Take the first queued script. */
+static dom_node *next_script(html_content *htmlc)
+{
+	struct html_inserted_script *entry = htmlc->inserted_scripts;
+	dom_node *node;
+
+	if (entry == NULL)
+		return NULL;
+	node = entry->node;
+	htmlc->inserted_scripts = entry->next;
+	free(entry);
+	return node;
+}
+
+/* exported interface documented in html/dom_event.h */
+void html_run_inserted_scripts(html_content *htmlc)
+{
+	dom_node *node;
+
+	if (htmlc->inserted_scripts == NULL)
+		return;
+	guit->misc->schedule(-1, run_queued_scripts, htmlc);
+	while ((node = next_script(htmlc)) != NULL) {
+		dom_SCRIPT_showed_up(htmlc, (dom_html_script_element *)node);
+		dom_node_unref(node);
+	}
+}
+
+/* exported interface documented in html/dom_event.h */
+void html_forget_inserted_scripts(html_content *htmlc)
+{
+	dom_node *node;
+
+	guit->misc->schedule(-1, run_queued_scripts, htmlc);
+	while ((node = next_script(htmlc)) != NULL)
+		dom_node_unref(node);
+}
+
 /**
  * Deal with input elements being modified by resyncing their gadget
  * if they have one.
@@ -592,8 +681,14 @@ static enum dom_walk_cmd subtree_walk_cb(enum dom_walk_stage stage,
 
 		switch (tag_type) {
 		case DOM_HTML_ELEMENT_TYPE_SCRIPT:
-			dom_SCRIPT_showed_up(htmlc,
-					     (dom_html_script_element *)node);
+			queue_script(htmlc, node);
+			break;
+		case DOM_HTML_ELEMENT_TYPE_STYLE:
+			if (nsoption_bool(author_level_css))
+				style_showed_up(htmlc, node);
+			break;
+		case DOM_HTML_ELEMENT_TYPE_LINK:
+			html_process_inserted_link(htmlc, node);
 			break;
 		default:
 			break;
@@ -601,6 +696,22 @@ static enum dom_walk_cmd subtree_walk_cb(enum dom_walk_stage stage,
 	}
 
 	return DOM_WALK_CMD_CONTINUE;
+}
+
+/** Look at what is in the shadow roots of an inserted tree. */
+static void walk_shadows(html_content *htmlc, dom_node *node)
+{
+	dom_node *shadow = dom_script_shadow(node), *n;
+
+	if (shadow != NULL) {
+		libdom_treewalk(DOM_WALK_ENABLE_ENTER, subtree_walk_cb,
+				shadow, htmlc);
+		for (n = dom_script_first(shadow); n != NULL;
+				n = dom_script_next(n))
+			walk_shadows(htmlc, n);
+	}
+	for (n = dom_script_first(node); n != NULL; n = dom_script_next(n))
+		walk_shadows(htmlc, n);
 }
 
 /**
@@ -649,13 +760,16 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 
 		case DOM_HTML_ELEMENT_TYPE_STYLE:
 			if (nsoption_bool(author_level_css)) {
-				html_css_process_style(htmlc, (dom_node *)node);
+				style_showed_up(htmlc, (dom_node *)node);
 			}
 			break;
 
 		case DOM_HTML_ELEMENT_TYPE_SCRIPT:
-			dom_SCRIPT_showed_up(htmlc,
-					     (dom_html_script_element *)node);
+			queue_script(htmlc, (dom_node *)node);
+			break;
+
+		case DOM_HTML_ELEMENT_TYPE_TEMPLATE:
+			htmlc->has_templates = true;
 			break;
 
 		case DOM_HTML_ELEMENT_TYPE_TITLE:
@@ -669,6 +783,8 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 		/* Walk subtree of inserted element to inspect children */
 		exc = libdom_treewalk(DOM_WALK_ENABLE_ENTER,
 				subtree_walk_cb, (dom_node *) node, htmlc);
+		if (dom_script_has_shadows())
+			walk_shadows(htmlc, (dom_node *)node);
 		if (exc != DOM_NO_ERR) {
 			NSLOG(netsurf, DEBUG, "libdom_treewalk failed: %d",
 					exc);
@@ -709,8 +825,16 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 	dom_exception exc;
 	html_content *htmlc = pw;
 
+	htmlc->scan_stale = true;
+	html_dirty(htmlc);
+
 	exc = dom_event_get_target(evt, &node);
 	if ((exc == DOM_NO_ERR) && (node != NULL)) {
+		if (htmlc->style_attribute == (dom_node *)node &&
+				html_style_attribute_is_own())
+			html_style_attribute_changed((dom_node *)node);
+		else
+			html_styles_changed(htmlc, (dom_node *)node);
 		if (htmlc->title == (dom_node *)node) {
 			/* Node is our title node */
 			html_process_title(htmlc, (dom_node *)node);
@@ -734,6 +858,11 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 					html_css_update_style(htmlc,
 							(dom_node *)node);
 				}
+				break;
+			case DOM_HTML_ELEMENT_TYPE_LINK:
+				if (html_node_is_connected((dom_node *)node))
+					html_css_update_link(htmlc,
+							(dom_node *)node);
 				break;
 			case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 			case DOM_HTML_ELEMENT_TYPE_INPUT:

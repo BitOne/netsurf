@@ -72,6 +72,8 @@
 #ifndef NETSURF_HTML_BOX_CONSTRUCT_H
 #define NETSURF_HTML_BOX_CONSTRUCT_H
 
+#include <libcss/libcss.h>
+
 /**
  * Construct a box tree from a dom and html content
  *
@@ -82,6 +84,16 @@
  * \return netsurf error code indicating status of call
  */
 nserror dom_to_box(struct dom_node *n, struct html_content *c, box_construct_complete_cb cb, void **box_conversion_context);
+
+/**
+ * Construct a box tree from a dom at once.
+ *
+ * \param n     dom document
+ * \param c     content of type CONTENT_HTML to construct box tree in
+ * \param cb    callback to report the result before this returns
+ * \return netsurf error code indicating status of call
+ */
+nserror dom_to_box_now(struct dom_node *n, struct html_content *c, box_construct_complete_cb cb);
 
 
 /**
@@ -109,5 +121,54 @@ struct box *box_for_node(struct dom_node *node);
  * \return true on success, false on memory exhaustion
  */
 bool box_extract_link(const struct html_content *content, const struct dom_string *dsrel, struct nsurl *base, struct nsurl **result);
+
+/**
+ * Get the style for an element.
+ *
+ * \param  c             content of type CONTENT_HTML that is being processed
+ * \param  parent_style  style at this point in the tree, or NULL for root
+ * \param  root_style    root node's style, or NULL for root
+ * \param  n             element
+ * \return the new style, or NULL on memory exhaustion
+ */
+css_select_results *box_get_style(struct html_content *c,
+		const css_computed_style *parent_style,
+		const css_computed_style *root_style,
+		struct dom_node *n);
+
+/** Forget the sizes that were found for a box and for all around it. */
+void box_forget_sizes(struct box *box);
+
+/**
+ * Give a box another text.
+ *
+ * \param box     Box of a text or outside marker of a list item
+ * \param text    The text
+ * \param length  Its length
+ * \return true on success, false on memory exhaustion
+ *
+ * Spaces are handled as the style says.
+ */
+bool box_set_text(struct box *box, const char *text, size_t length);
+
+/**
+ * Start to fetch the background pictures of a box.
+ *
+ * \param content  Content of type CONTENT_HTML that is being processed
+ * \param box      The box, with a style
+ * \return true on success, false on memory exhaustion
+ */
+bool box_fetch_background(struct html_content *content, struct box *box);
+
+/**
+ * Apply text-transform to a text of a box.
+ *
+ * \param box    box that owns the text
+ * \param text   the text, it is given back
+ * \param style  style with the change
+ * \return the new text, or NULL on memory exhaustion
+ */
+char *box_text_transform(struct box *box, char *text,
+		const css_computed_style *style);
 
 #endif

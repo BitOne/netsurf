@@ -40,6 +40,7 @@
 #include "desktop/bitmap.h"
 
 #include "image/image_cache.h"
+#include "image/orientation.h"
 
 #define JPEG_INTERNAL_OPTIONS
 #include "jpeglib.h"
@@ -377,7 +378,8 @@ jpeg_cache_convert(struct content *c)
 	jpeg_finish_decompress(&cinfo);
 	jpeg_destroy_decompress(&cinfo);
 
-	return bitmap;
+	return orientation_apply(bitmap, orientation_of_jpeg(source_data,
+			source_size));
 }
 
 /**
@@ -426,6 +428,10 @@ static bool nsjpeg_convert(struct content *c)
 
 	c->width = cinfo.output_width;
 	c->height = cinfo.output_height;
+	if (orientation_swaps(orientation_of_jpeg(data, size))) {
+		c->width = cinfo.output_height;
+		c->height = cinfo.output_width;
+	}
 	c->size = c->width * c->height * 4;
 
 	jpeg_destroy_decompress(&cinfo);

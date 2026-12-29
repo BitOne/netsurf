@@ -45,13 +45,19 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/xml.h"
 #include "html/object.h"
 #include "html/box.h"
+#include "html/control.h"
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
 #include "html/box_special.h"
+#include "html/media.h"
+#include "html/image_source.h"
+#include "html/lazy_image.h"
 #include "html/box_textarea.h"
 #include "html/form_internal.h"
+#include "html/fonts.h"
 
 
 static const content_type image_types = CONTENT_IMAGE;
@@ -484,23 +490,6 @@ box_create_frameset(struct content_html_frames *f,
 
 
 /**
- * Destructor for content_html_iframe, for &lt;iframe&gt; elements
- *
- * \param f The iframe params being destroyed.
- * \return 0 to allow talloc to continue destroying the tree.
- */
-static int box_iframes_talloc_destructor(struct content_html_iframe *f)
-{
-	if (f->url != NULL) {
-		nsurl_unref(f->url);
-		f->url = NULL;
-	}
-
-	return 0;
-}
-
-
-/**
  * Get the value of a dom node element's attribute.
  *
  * \param  n	      dom element node
@@ -562,6 +551,8 @@ box_input_text(html_content *html, struct box *box, struct dom_node *node)
 	struct box *inline_container, *inline_box;
 	uint8_t display = css_computed_display_static(box->style);
 
+	html_fonts_want(html, box->style, NULL, 0);
+
 	switch (display) {
 	case CSS_DISPLAY_GRID:
 	case CSS_DISPLAY_FLEX:
@@ -582,7 +573,7 @@ box_input_text(html_content *html, struct box *box, struct dom_node *node)
 	if (!inline_box)
 		return false;
 	inline_box->type = BOX_TEXT;
-	inline_box->text = talloc_strdup(html->bctx, "");
+	inline_box->text = talloc_strdup(inline_box, "");
 
 	box_add_child(inline_container, inline_box);
 	box_add_child(box, inline_container);
@@ -740,7 +731,7 @@ box_a(dom_node *n,
 		else {
 			/* 6.16 says that frame names must begin with [a-zA-Z]
 			 * This doesn't match reality, so just take anything */
-			box->target = talloc_strdup(content->bctx,
+			box->target = talloc_strdup(box,
 					dom_string_data(s));
 			if (!box->target) {
 				dom_string_unref(s);
@@ -748,28 +739,6 @@ box_a(dom_node *n,
 			}
 		}
 		dom_string_unref(s);
-	}
-
-	return true;
-}
-
-
-/**
- * Document body special element handler [7.5.1].
- */
-static bool
-box_body(dom_node *n,
-	 html_content *content,
-	 struct box *box,
-	 bool *convert_children)
-{
-	css_color color;
-
-	css_computed_background_color(box->style, &color);
-	if (nscss_color_is_transparent(color)) {
-		content->background_colour = NS_TRANSPARENT;
-	} else {
-		content->background_colour = nscss_color_to_ns(color);
 	}
 
 	return true;
@@ -801,7 +770,7 @@ box_button(dom_node *n,
 {
 	struct form_control *gadget;
 
-	gadget = html_forms_get_control_for_node(content->forms, n);
+	gadget = html_forms_get_control_for_node(content, n);
 	if (!gadget)
 		return false;
 
@@ -810,11 +779,35 @@ box_button(dom_node *n,
 	box->flags |= IS_REPLACED;
 	gadget->box = box;
 
-	box->type = BOX_INLINE_BLOCK;
+	if (box->type == BOX_TABLE)
+		box->type = BOX_BLOCK;
+	else if (box->type != BOX_BLOCK && box->type != BOX_FLEX &&
+			box->type != BOX_INLINE_FLEX)
+		box->type = BOX_INLINE_BLOCK;
 
 	/* Just render the contents */
 
 	return true;
+}
+
+
+/** Read a size of a canvas from an attribute. */
+static int box_canvas_size(dom_node *n, dom_string *name, int missing)
+{
+	dom_string *text = NULL;
+	const char *s;
+	char *end;
+	long size = -1;
+
+	if (dom_element_get_attribute(n, name, &text) != DOM_NO_ERR ||
+			text == NULL)
+		return missing;
+	s = dom_string_data(text);
+	size = strtol(s, &end, 10);
+	if (end == s || size < 0 || size > 32767)
+		size = missing;
+	dom_string_unref(text);
+	return size;
 }
 
 
@@ -838,9 +831,70 @@ box_canvas(dom_node *n,
 		return true;
 
 	/* This is replaced content */
-	box->flags |= IS_REPLACED | REPLACE_DIM;
+	box->flags |= IS_REPLACED | REPLACE_DIM | NATURAL_SIZE;
+	box->natural[0] = box_canvas_size(n, corestring_dom_width, 300);
+	box->natural[1] = box_canvas_size(n, corestring_dom_height, 150);
 
 	return true;
+}
+
+
+/** Whether an element of an unknown kind has a name, in capitals. */
+static bool box_is_named(dom_node *n, const char *name)
+{
+	dom_string *own = NULL;
+	bool same;
+
+	if (dom_element_get_tag_name(n, &own) != DOM_NO_ERR || own == NULL)
+		return false;
+	same = strcasecmp(dom_string_data(own), name) == 0;
+	dom_string_unref(own);
+	return same;
+}
+
+
+/**
+ * Video element. It shows its poster, or nothing.
+ */
+static bool
+box_video(dom_node *n,
+	  html_content *content,
+	  struct box *box,
+	  bool *convert_children)
+{
+	struct media_state media;
+	dom_string *s = NULL;
+	nsurl *url = NULL;
+	bool ok = true;
+
+	*convert_children = false;
+	if (box->style == NULL || ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+	box->flags |= IS_REPLACED | REPLACE_DIM | NATURAL_SIZE;
+	box->natural[0] = 300;
+	box->natural[1] = 150;
+	html_media_state(n, &media);
+	if (media.w > 0 && media.h > 0) {
+		box->natural[0] = media.w;
+		box->natural[1] = media.h;
+	}
+	if (html_media_bitmap(n) == NULL)
+		dom_element_get_attribute(n, corestring_dom_poster, &s);
+	if (s == NULL || nsoption_bool(foreground_images) == false)
+		goto out;
+	if (box_extract_link(content, s, content->base_url, &url) == false) {
+		ok = false;
+	} else if (url != NULL && html_object_has_failed(content, url) ==
+			false) {
+		box->flags &= ~(REPLACE_DIM | NATURAL_SIZE);
+		ok = html_fetch_object(content, url, box, image_types, false);
+		nsurl_unref(url);
+	}
+out:
+	if (s != NULL)
+		dom_string_unref(s);
+	return ok;
 }
 
 
@@ -866,7 +920,7 @@ box_embed(dom_node *n,
 			box_is_root(n)) == CSS_DISPLAY_NONE)
 		return true;
 
-	params = talloc(content->bctx, struct object_params);
+	params = talloc(box, struct object_params);
 	if (params == NULL)
 		return false;
 
@@ -940,7 +994,7 @@ box_embed(dom_node *n,
 			return false;
 		}
 
-		param = talloc(content->bctx, struct object_param);
+		param = talloc(params, struct object_param);
 		if (param == NULL) {
 			dom_node_unref(attr);
 			dom_string_unref(value);
@@ -949,10 +1003,10 @@ box_embed(dom_node *n,
 			return false;
 		}
 
-		param->name = talloc_strdup(content->bctx, dom_string_data(name));
-		param->value = talloc_strdup(content->bctx, dom_string_data(value));
+		param->name = talloc_strdup(param, dom_string_data(name));
+		param->value = talloc_strdup(param, dom_string_data(value));
 		param->type = NULL;
-		param->valuetype = talloc_strdup(content->bctx, "data");
+		param->valuetype = talloc_strdup(param, "data");
 		param->next = NULL;
 
 		dom_string_unref(value);
@@ -1027,116 +1081,15 @@ box_iframe(dom_node *n,
 	   struct box *box,
 	   bool *convert_children)
 {
-	nsurl *url;
-	dom_string *s;
-	dom_exception err;
-	struct content_html_iframe *iframe;
-	int i;
-
 	if (box->style && ns_computed_display(box->style,
 			box_is_root(n)) == CSS_DISPLAY_NONE)
 		return true;
 
-	if (box->style &&
-	    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN) {
-		/* Don't create iframe discriptors for invisible iframes
-		 * TODO: handle hidden iframes at browser_window generation
-		 * time instead? */
-		return true;
-	}
-
-	/* get frame URL */
-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
-	if (err != DOM_NO_ERR || s == NULL)
-		return true;
-	if (box_extract_link(content, s, content->base_url, &url) == false) {
-		dom_string_unref(s);
-		return false;
-	}
-	dom_string_unref(s);
-	if (url == NULL)
-		return true;
-
-	/* don't include ourself */
-	if (nsurl_compare(content->base_url, url, NSURL_COMPLETE)) {
-		nsurl_unref(url);
-		return true;
-	}
-
-	/* create a new iframe */
-	iframe = talloc(content->bctx, struct content_html_iframe);
-	if (iframe == NULL) {
-		nsurl_unref(url);
-		return false;
-	}
-
-	talloc_set_destructor(iframe, box_iframes_talloc_destructor);
-
-	iframe->box = box;
-	iframe->margin_width = 0;
-	iframe->margin_height = 0;
-	iframe->name = NULL;
-	iframe->url = url;
-	iframe->scrolling = BW_SCROLLING_AUTO;
-	iframe->border = true;
-
-	/* Add this iframe to the linked list of iframes */
-	iframe->next = content->iframe;
-	content->iframe = iframe;
-
-	/* fill in specified values */
-	err = dom_element_get_attribute(n, corestring_dom_name, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		iframe->name = talloc_strdup(content->bctx, dom_string_data(s));
-		dom_string_unref(s);
-	}
-
-	err = dom_element_get_attribute(n, corestring_dom_frameborder, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		i = atoi(dom_string_data(s));
-		iframe->border = (i != 0);
-		dom_string_unref(s);
-	}
-
-	err = dom_element_get_attribute(n, corestring_dom_bordercolor, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		css_color color;
-
-		if (nscss_parse_colour(dom_string_data(s), &color))
-			iframe->border_colour = nscss_color_to_ns(color);
-
-		dom_string_unref(s);
-	}
-
-	err = dom_element_get_attribute(n, corestring_dom_scrolling, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		if (dom_string_caseless_lwc_isequal(s,
-				corestring_lwc_yes))
-			iframe->scrolling = BW_SCROLLING_YES;
-		else if (dom_string_caseless_lwc_isequal(s,
-				corestring_lwc_no))
-			iframe->scrolling = BW_SCROLLING_NO;
-		dom_string_unref(s);
-	}
-
-	err = dom_element_get_attribute(n, corestring_dom_marginwidth, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		iframe->margin_width = atoi(dom_string_data(s));
-		dom_string_unref(s);
-	}
-
-	err = dom_element_get_attribute(n, corestring_dom_marginheight, &s);
-	if (err == DOM_NO_ERR && s != NULL) {
-		iframe->margin_height = atoi(dom_string_data(s));
-		dom_string_unref(s);
-	}
-
-	/* box */
-	assert(box->style);
-	box->flags |= IFRAME;
+	box->flags |= IFRAME | NATURAL_SIZE;
 	box->flags |= IS_REPLACED;
+	box->natural[0] = 300;
+	box->natural[1] = 150;
 
-	/* Showing iframe, so don't show alternate content */
 	if (convert_children)
 		*convert_children = false;
 	return true;
@@ -1158,7 +1111,8 @@ box_image(dom_node *n,
 	nsurl *url;
 	enum css_width_e wtype;
 	enum css_height_e htype;
-	css_fixed value = 0;
+	css_fixed width = 0, height = 0;
+	float density;
 	css_unit wunit = CSS_UNIT_PX;
 	css_unit hunit = CSS_UNIT_PX;
 
@@ -1173,7 +1127,7 @@ box_image(dom_node *n,
 		dom_string_unref(s);
 		if (alt == NULL)
 			return false;
-		box->text = talloc_strdup(content->bctx, alt);
+		box->text = talloc_strdup(box, alt);
 		free(alt);
 		if (box->text == NULL)
 			return false;
@@ -1185,15 +1139,16 @@ box_image(dom_node *n,
 	}
 
 	/* imagemap associated with this image */
-	if (!box_get_attribute(n, "usemap", content->bctx, &box->usemap))
+	if (!box_get_attribute(n, "usemap", box, &box->usemap))
 		return false;
 	if (box->usemap && box->usemap[0] == '#')
 		box->usemap++;
 
 	/* get image URL */
-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
-	if (err != DOM_NO_ERR || s == NULL)
+	s = html_image_source(content, n, &density);
+	if (s == NULL)
 		return true;
+	box->density = density == 1 ? 0 : density;
 
 	if (box_extract_link(content, s, content->base_url, &url) == false) {
 		dom_string_unref(s);
@@ -1207,20 +1162,27 @@ box_image(dom_node *n,
 
 	/* start fetch */
 	box->flags |= IS_REPLACED;
-	ok = html_fetch_object(content, url, box, image_types, false);
-	nsurl_unref(url);
+	ok = html_lazy_image_waits(content, n) ||
+			html_fetch_object(content, url, box, image_types,
+			false);
 
-	wtype = css_computed_width(box->style, &value, &wunit);
-	htype = css_computed_height(box->style, &value, &hunit);
+	wtype = css_computed_width(box->style, &width, &wunit);
+	htype = css_computed_height(box->style, &height, &hunit);
 
 	if (wtype == CSS_WIDTH_SET &&
-	    wunit != CSS_UNIT_PCT &&
+	    css_unit_has_percent(width, wunit) == false &&
 	    htype == CSS_HEIGHT_SET &&
-	    hunit != CSS_UNIT_PCT) {
+	    css_unit_has_percent(height, hunit) == false) {
 		/* We know the dimensions the image will be shown at
 		 * before it's fetched. */
 		box->flags |= REPLACE_DIM;
+	} else if (box->object == NULL && html_object_has_failed(content,
+			url) == false &&
+			((wtype == CSS_WIDTH_SET && css_unit_has_percent(width, wunit) == false) ||
+			(htype == CSS_HEIGHT_SET && css_unit_has_percent(height, hunit) == false))) {
+		box->flags |= REPLACE_DIM | PART_DIM;
 	}
+	nsurl_unref(url);
 
 	return ok;
 }
@@ -1241,12 +1203,13 @@ box_input(dom_node *n,
 	nsurl *url;
 	nserror error;
 
-	gadget = html_forms_get_control_for_node(content->forms, n);
+	gadget = html_forms_get_control_for_node(content, n);
 	if (gadget == NULL) {
 		return false;
 	}
 
 	box->gadget = gadget;
+	box->control = html_control_of(n);
 	box->flags |= IS_REPLACED;
 	gadget->box = box;
 	gadget->html = content;
@@ -1305,16 +1268,16 @@ box_input(dom_node *n,
 		inline_box->type = BOX_TEXT;
 
 		if (box->gadget->value != NULL)
-			inline_box->text = talloc_strdup(content->bctx,
+			inline_box->text = talloc_strdup(inline_box,
 					box->gadget->value);
 		else if (box->gadget->type == GADGET_SUBMIT)
-			inline_box->text = talloc_strdup(content->bctx,
+			inline_box->text = talloc_strdup(inline_box,
 					messages_get("Form_Submit"));
 		else if (box->gadget->type == GADGET_RESET)
-			inline_box->text = talloc_strdup(content->bctx,
+			inline_box->text = talloc_strdup(inline_box,
 					messages_get("Form_Reset"));
 		else
-			inline_box->text = talloc_strdup(content->bctx,
+			inline_box->text = talloc_strdup(inline_box,
 							 "Button");
 
 		if (inline_box->text == NULL)
@@ -1416,13 +1379,13 @@ box_object(dom_node *n,
 			box_is_root(n)) == CSS_DISPLAY_NONE)
 		return true;
 
-	if (box_get_attribute(n, "usemap", content->bctx, &box->usemap) ==
+	if (box_get_attribute(n, "usemap", box, &box->usemap) ==
 			false)
 		return false;
 	if (box->usemap && box->usemap[0] == '#')
 		box->usemap++;
 
-	params = talloc(content->bctx, struct object_params);
+	params = talloc(box, struct object_params);
 	if (params == NULL)
 		return false;
 
@@ -1531,6 +1494,10 @@ box_object(dom_node *n,
 
 		lwc_string_unref(itype);
 	}
+
+	if (html_object_has_failed(content,
+			params->data ? params->data : params->classid))
+		return true;
 
 	/* add parameters to linked list */
 	err = dom_node_get_first_child(n, &c);
@@ -1670,14 +1637,15 @@ box_select(dom_node *n,
 	dom_node *next, *next2;
 	dom_exception err;
 
-	gadget = html_forms_get_control_for_node(content->forms, n);
+	gadget = html_forms_get_control_for_node(content, n);
 	if (gadget == NULL)
 		return false;
 
 	gadget->html = content;
+	form_clear_options(gadget);
 	err = dom_node_get_first_child(n, &c);
 	if (err != DOM_NO_ERR) {
-		form_free_control(gadget);
+		form_clear_options(gadget);
 		return false;
 	}
 
@@ -1687,7 +1655,7 @@ box_select(dom_node *n,
 		err = dom_node_get_node_name(c, &name);
 		if (err != DOM_NO_ERR) {
 			dom_node_unref(c);
-			form_free_control(gadget);
+			form_clear_options(gadget);
 			return false;
 		}
 
@@ -1697,7 +1665,7 @@ box_select(dom_node *n,
 
 			if (box_select_add_option(gadget, c) == false) {
 				dom_node_unref(c);
-				form_free_control(gadget);
+				form_clear_options(gadget);
 				return false;
 			}
 		} else if (dom_string_caseless_lwc_isequal(name,
@@ -1707,7 +1675,7 @@ box_select(dom_node *n,
 			err = dom_node_get_first_child(c, &c2);
 			if (err != DOM_NO_ERR) {
 				dom_node_unref(c);
-				form_free_control(gadget);
+				form_clear_options(gadget);
 				return false;
 			}
 
@@ -1718,7 +1686,7 @@ box_select(dom_node *n,
 				if (err != DOM_NO_ERR) {
 					dom_node_unref(c2);
 					dom_node_unref(c);
-					form_free_control(gadget);
+					form_clear_options(gadget);
 					return false;
 				}
 
@@ -1730,7 +1698,7 @@ box_select(dom_node *n,
 							c2) == false) {
 						dom_node_unref(c2);
 						dom_node_unref(c);
-						form_free_control(gadget);
+						form_clear_options(gadget);
 						return false;
 					}
 				} else {
@@ -1741,7 +1709,7 @@ box_select(dom_node *n,
 				if (err != DOM_NO_ERR) {
 					dom_node_unref(c2);
 					dom_node_unref(c);
-					form_free_control(gadget);
+					form_clear_options(gadget);
 					return false;
 				}
 
@@ -1755,7 +1723,7 @@ box_select(dom_node *n,
 		err = dom_node_get_next_sibling(c, &next);
 		if (err != DOM_NO_ERR) {
 			dom_node_unref(c);
-			form_free_control(gadget);
+			form_clear_options(gadget);
 			return false;
 		}
 
@@ -1765,11 +1733,12 @@ box_select(dom_node *n,
 
 	if (gadget->data.select.num_items == 0) {
 		/* no options: ignore entire select */
-		form_free_control(gadget);
+		form_clear_options(gadget);
 		return true;
 	}
 
-	box->type = BOX_INLINE_BLOCK;
+	box->type = box->type == BOX_BLOCK || box->type == BOX_FLEX ||
+			box->type == BOX_TABLE ? BOX_BLOCK : BOX_INLINE_BLOCK;
 	box->gadget = gadget;
 	box->flags |= IS_REPLACED;
 	gadget->box = box;
@@ -1797,13 +1766,13 @@ box_select(dom_node *n,
 	}
 
 	if (gadget->data.select.num_selected == 0)
-		inline_box->text = talloc_strdup(content->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				messages_get("Form_None"));
 	else if (gadget->data.select.num_selected == 1)
-		inline_box->text = talloc_strdup(content->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				gadget->data.select.current->text);
 	else
-		inline_box->text = talloc_strdup(content->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				messages_get("Form_Many"));
 	if (inline_box->text == NULL)
 		goto no_memory;
@@ -1827,7 +1796,7 @@ static bool box_textarea(dom_node *n,
 			bool *convert_children)
 {
 	/* Get the form_control for the DOM node */
-	box->gadget = html_forms_get_control_for_node(content->forms, n);
+	box->gadget = html_forms_get_control_for_node(content, n);
 	if (box->gadget == NULL)
 		return false;
 
@@ -1867,10 +1836,6 @@ convert_special_elements(dom_node *node,
 	switch (tag_type) {
 	case DOM_HTML_ELEMENT_TYPE_A:
 		res =  box_a(node, content, box, convert_children);
-		break;
-
-	case DOM_HTML_ELEMENT_TYPE_BODY:
-		res = box_body(node, content, box, convert_children);
 		break;
 
 	case DOM_HTML_ELEMENT_TYPE_BR:
@@ -1925,8 +1890,19 @@ convert_special_elements(dom_node *node,
 		res = box_textarea(node, content, box, convert_children);
 		break;
 
-	default:
+	case DOM_HTML_ELEMENT_TYPE_METER:
+	case DOM_HTML_ELEMENT_TYPE_PROGRESS:
+		box->control = html_control_of(node);
+		*convert_children = false;
 		res = true;
+		break;
+
+	default:
+		if (box_is_named(node, "video"))
+			res = box_video(node, content, box, convert_children);
+		else
+			res = html_is_svg(node) == false || html_box_svg(node,
+					content, box, convert_children);
 	}
 
 	return res;

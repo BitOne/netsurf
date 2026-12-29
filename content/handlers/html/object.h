@@ -113,4 +113,23 @@ int html_object_width(const struct css_unit_ctx *unit_len_ctx,
 int html_object_height(const struct css_unit_ctx *unit_len_ctx,
 		struct hlcache_handle *object);
 
+/** Free a list of objects and stop their fetches. */
+void html_object_free_list(struct html_content *html,
+		struct content_html_object *list);
+
+/** Whether the object with the address could not be loaded. */
+bool html_object_has_failed(struct html_content *c, struct nsurl *url);
+
+/** Move an object of the previous box tree to a box of the new tree. */
+bool html_object_reuse(struct html_content *c, struct nsurl *url,
+		struct box *box, bool background);
+
+/**
+ * Count the pictures and frames of a page that are still loading.
+ *
+ * \param c  The page
+ * \return Their number
+ */
+unsigned int html_objects_loading(const struct html_content *c);
+
 #endif

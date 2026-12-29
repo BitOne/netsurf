@@ -123,7 +123,7 @@ bool image_bitmap_plot(struct bitmap *bitmap,
 	int width;
 	int height;
 	unsigned char *pixel;
-	plot_style_t fill_style;
+	plot_style_t fill_style = { 0 };
 	struct rect area;
 
 	width = guit->bitmap->get_width(bitmap);

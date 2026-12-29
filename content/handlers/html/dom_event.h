@@ -40,4 +40,16 @@
  */
 dom_default_action_callback html_dom_event_fetcher(dom_string *type, dom_default_action_phase phase, void **pw);
 
+/** A script element that waits for the end of its insertion. */
+struct html_inserted_script {
+	struct dom_node *node;
+	struct html_inserted_script *next;
+};
+
+/** Run the scripts that were just added to the tree. */
+void html_run_inserted_scripts(struct html_content *htmlc);
+
+/** Forget the scripts that did not run yet. */
+void html_forget_inserted_scripts(struct html_content *htmlc);
+
 #endif

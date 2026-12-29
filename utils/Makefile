@@ -9,6 +9,7 @@ S_UTILS := \
 	hashtable.c \
 	idna.c \
 	libdom.c \
+	bidi.c linebreak.c \
 	log.c \
 	messages.c \
 	nscolour.c \

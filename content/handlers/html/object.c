@@ -27,6 +27,8 @@
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
+#include <dom/dom.h>
+#include <dom/core/script.h>
 #include <nsutils/time.h>
 
 #include "utils/corestrings.h"
@@ -44,8 +46,15 @@
 #include "html/private.h"
 #include "html/interaction.h"
 #include "html/box.h"
+#include "html/transform.h"
 #include "html/box_inspect.h"
+#include "html/redraw_layers.h"
+#include "html/loose_image.h"
 #include "html/object.h"
+#include "html/layout.h"
+#include "html/rebuild.h"
+#include "content/llcache.h"
+#include "javascript/js.h"
 
 /* break reference loop */
 static void html_object_refresh(void *p);
@@ -69,20 +78,6 @@ struct content_html_object *html_get_objects(hlcache_handle *h, unsigned int *n)
 	return c->object_list;
 }
 
-/**
- * Handle object fetching or loading failure.
- *
- * \param  box         box containing object which failed to load
- * \param  content     document of type CONTENT_HTML
- * \param  background  the object was the background image for the box
- */
-
-static void
-html_object_failed(struct box *box, html_content *content, bool background)
-{
-	/* Nothing to do */
-	return;
-}
 
 /**
  * Update a box whose content has completed rendering.
@@ -93,14 +88,23 @@ html_object_done(struct box *box,
 		 hlcache_handle *object,
 		 bool background)
 {
+	lwc_string *url = NULL;
 	struct box *b;
 
+	if (box == NULL)
+		return;
 	if (background) {
-		box->background = object;
+		if (box->style != NULL)
+			css_computed_background_image(box->style, &url);
+		if (box->style == NULL || url != NULL)
+			box->background = object;
 		return;
 	}
 
 	box->object = object;
+	layout_forget(box);
+	if (box->flags & PART_DIM)
+		box->flags &= ~(PART_DIM | REPLACE_DIM);
 
 	/* Normalise the box type, now it has been replaced. */
 	switch (box->type) {
@@ -125,6 +129,162 @@ html_object_done(struct box *box,
 	}
 }
 
+/**
+ * Handle a failed object. The content of the element is used instead.
+ */
+static void
+html_object_failed(struct box *box, html_content *content, bool background)
+{
+	if (background || box == NULL)
+		return;
+	layout_forget(box);
+	if (box->flags & PART_DIM)
+		box->flags &= ~(PART_DIM | REPLACE_DIM);
+	if (box->node != NULL)
+		dom_script_change(box->node);
+	else
+		content->drop_boxes = true;
+	if (box->object_params != NULL)
+		html_dirty(content);
+}
+
+/** Get the HTTP status of the response that brought an object. */
+static long html_object_code(hlcache_handle *object)
+{
+	struct content *content = hlcache_handle_get_content(object);
+
+	return content != NULL && content->llcache != NULL ?
+			llcache_handle_get_http_code(content->llcache) : 0;
+}
+
+/** Tell scripts that the picture or object of an element is there or not. */
+static void html_object_event(html_content *c, struct box *box,
+		bool background, const char *type)
+{
+	if (background == false && box != NULL && box->node != NULL &&
+			c->jsthread != NULL &&
+			html_loose_image_was_told(box->node) == false)
+		js_fire_event(c->jsthread, type, c->document, box->node);
+}
+
+/** Free an object and stop its fetch. */
+static void html_object_free(html_content *html,
+		struct content_html_object *victim)
+{
+	if (victim->content != NULL) {
+		if (content_get_type(victim->content) == CONTENT_HTML)
+			guit->misc->schedule(-1, html_object_refresh, victim);
+		hlcache_handle_release(victim->content);
+	}
+	if (victim->loading)
+		html->base.active--;
+	nsurl_unref(victim->url);
+	free(victim);
+}
+
+/* exported interface documented in html/object.h */
+void html_object_free_list(html_content *html, struct content_html_object *list)
+{
+	struct content_html_object *next;
+
+	for (; list != NULL; list = next) {
+		next = list->next;
+		html_object_free(html, list);
+	}
+}
+
+/* exported interface documented in html/object.h */
+bool html_object_has_failed(html_content *c, nsurl *url)
+{
+	struct content_html_object *o;
+
+	for (o = c->object_list; o != NULL; o = o->next)
+		if (o->failed && nsurl_compare(o->url, url, NSURL_COMPLETE))
+			return true;
+	for (o = c->old_objects; o != NULL; o = o->next)
+		if (o->failed && nsurl_compare(o->url, url, NSURL_COMPLETE))
+			return html_object_reuse(c, url, NULL, false);
+	return false;
+}
+
+static nserror html_object_callback(hlcache_handle *object,
+		const hlcache_event *event, void *pw);
+
+/** Give a box its own handle of the picture of a box that can be kept. */
+static bool share_object(html_content *c, struct content_html_object *o,
+		struct box *box)
+{
+	struct content_html_object *other = calloc(1, sizeof(*other));
+
+	if (other == NULL)
+		return false;
+	*other = *o;
+	other->content = hlcache_handle_share(o->content, html_object_callback,
+			other);
+	if (other->content == NULL) {
+		free(other);
+		return false;
+	}
+	other->url = nsurl_ref(o->url);
+	other->box = box;
+	other->next = c->object_list;
+	c->object_list = other;
+	html_object_done(box, other->content, o->background);
+	return true;
+}
+
+/* exported interface documented in html/object.h */
+bool html_object_reuse(html_content *c, nsurl *url, struct box *box,
+		bool background)
+{
+	struct content_html_object *o, **link;
+
+	for (link = &c->old_objects; (o = *link) != NULL; link = &o->next) {
+		if (o->box == NULL && o->failed == false)
+			continue;
+		if (o->background != background && o->failed == false)
+			continue;
+		if (nsurl_compare(o->url, url, NSURL_COMPLETE) == false)
+			continue;
+		if (c->keep_boxes && o->box != NULL && o->failed == false &&
+				(o->content == NULL || content_get_type(
+				o->content) != CONTENT_HTML)) {
+			if (o->loading || o->content == NULL ||
+					content_get_status(o->content) !=
+					CONTENT_STATUS_DONE)
+				continue;
+			return share_object(c, o, box);
+		}
+		*link = o->next;
+		o->next = c->object_list;
+		c->object_list = o;
+		o->box = box;
+		if (box != NULL && o->content != NULL &&
+				content_get_status(o->content) ==
+				CONTENT_STATUS_DONE)
+			html_object_done(box, o->content, background);
+		return true;
+	}
+	return false;
+}
+
+
+
+/** Ask for a part of an object to be painted again. */
+static void redraw_object(html_content *c, struct box *box,
+		union content_msg_data *data)
+{
+	struct rect r = { data->redraw.x, data->redraw.y,
+			data->redraw.x + data->redraw.width,
+			data->redraw.y + data->redraw.height };
+
+	html_transform_rect(box, &r);
+	data->redraw.x = r.x0;
+	data->redraw.y = r.y0;
+	data->redraw.width = r.x1 - r.x0;
+	data->redraw.height = r.y1 - r.y0;
+	content_broadcast(&c->base, CONTENT_MSG_REDRAW, data);
+}
 
 /**
  * Callback for hlcache_handle_retrieve() for objects with no box.
@@ -152,6 +312,47 @@ html_object_nobox_callback(hlcache_handle *object,
 
 
 /**
+ * Show an object that arrived. A background does not change the layout.
+ */
+static void show_object(html_content *c, struct box *box, bool background)
+{
+	if (c->base.status != CONTENT_STATUS_READY &&
+			c->base.status != CONTENT_STATUS_DONE)
+		return;
+	if (background && box->parent != NULL && box->parent->parent != NULL)
+		html__redraw_a_box(c, box);
+	else
+		html_relayout(c);
+}
+
+/* exported interface documented in html/object.h */
+unsigned int html_objects_loading(const struct html_content *c)
+{
+	const struct content_html_object *o;
+	unsigned int count = 0;
+
+	for (o = c->object_list; o != NULL; o = o->next)
+		count += o->loading;
+	for (o = c->old_objects; o != NULL; o = o->next)
+		count += o->loading;
+	return count;
+}
+
+/** Whether an object still belongs to a page, scripts may have removed it. */
+static bool object_is_there(const html_content *c,
+		const struct content_html_object *wanted)
+{
+	const struct content_html_object *o;
+
+	for (o = c->object_list; o != NULL && o != wanted; o = o->next)
+		;
+	if (o == NULL)
+		for (o = c->old_objects; o != NULL && o != wanted; o = o->next)
+			;
+	return o != NULL;
+}
+
+/**
  * Callback for hlcache_handle_retrieve() for objects with a box.
  */
 static nserror
@@ -164,18 +365,38 @@ html_object_callback(hlcache_handle *object,
 	int x, y;
 	struct box *box;
 
+	hlcache_event failure = { .type = CONTENT_MSG_ERROR };
+
 	box = o->box;
+
+	if ((event->type == CONTENT_MSG_READY ||
+			event->type == CONTENT_MSG_DONE) && box != NULL &&
+			box->object_params != NULL && html_object_code(object)
+			>= 400) {
+		if (event->type == CONTENT_MSG_READY)
+			return NSERROR_OK;
+		event = &failure;
+	}
+
+	if (box == NULL && event->type != CONTENT_MSG_LOADING &&
+			event->type != CONTENT_MSG_READY &&
+			event->type != CONTENT_MSG_DONE &&
+			event->type != CONTENT_MSG_ERROR)
+		return NSERROR_OK;
 
 	switch (event->type) {
 	case CONTENT_MSG_LOADING:
 		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
 			content_open(object,
 					c->bw, &c->base,
-					box->object_params);
+					box != NULL ? box->object_params : NULL);
 		break;
 
 	case CONTENT_MSG_READY:
-		if (content_can_reformat(object)) {
+		if (box == NULL) {
+			if (content_can_reformat(object))
+				content_reformat(object, false, 0, 0);
+		} else if (content_can_reformat(object)) {
 			/* TODO: avoid knowledge of box internals here */
 			content_reformat(object, false,
 					box->max_width != UNKNOWN_MAX_WIDTH ?
@@ -185,21 +406,18 @@ html_object_callback(hlcache_handle *object,
 
 			/* Adjust parent content for new object size */
 			html_object_done(box, object, o->background);
-			if (c->base.status == CONTENT_STATUS_READY ||
-					c->base.status == CONTENT_STATUS_DONE)
-				content__reformat(&c->base, false,
-						c->base.available_width,
-						c->base.available_height);
+			show_object(c, box, o->background);
 		}
 		break;
 
 	case CONTENT_MSG_DONE:
 		c->base.active--;
+		o->loading = false;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
 		html_object_done(box, object, o->background);
 
-		if (c->base.status != CONTENT_STATUS_LOADING &&
+		if (c->base.status != CONTENT_STATUS_LOADING && box != NULL &&
 				box->flags & REPLACE_DIM) {
 			union content_msg_data data;
 
@@ -217,18 +435,24 @@ html_object_callback(hlcache_handle *object,
 			data.redraw.width = box->width;
 			data.redraw.height = box->height;
 
-			content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
+			redraw_object(c, box, &data);
 		}
 		break;
 
 	case CONTENT_MSG_ERROR:
+		if (box != NULL && box->object == object)
+			box->object = NULL;
+		if (box != NULL && box->background == object)
+			box->background = NULL;
 		hlcache_handle_release(object);
 
 		o->content = NULL;
 
 		c->base.active--;
+		o->loading = false;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 
+		o->failed = true;
 		html_object_failed(box, c, o->background);
 
 		break;
@@ -243,6 +467,11 @@ html_object_callback(hlcache_handle *object,
 
 			if (!box_visible(box))
 				break;
+
+			if (o->background && html_paint_has_layers(box)) {
+				html__redraw_a_box(c, box);
+				break;
+			}
 
 			box_coords(box, &x, &y);
 
@@ -291,23 +520,13 @@ html_object_callback(hlcache_handle *object,
 					data.redraw.height = y1 - y0;
 				}
 
-				if (hunit == CSS_UNIT_PCT) {
-					l = (width - w) * hpos / INTTOFIX(100);
-				} else {
-					l = FIXTOINT(css_unit_len2device_px(
-							box->style,
-							&c->unit_len_ctx,
-							hpos, hunit));
-				}
+				l = FIXTOINT(css_unit_len2device_px_of(
+						box->style, &c->unit_len_ctx,
+						hpos, hunit, INTTOFIX(width - w)));
 
-				if (vunit == CSS_UNIT_PCT) {
-					t = (height - h) * vpos / INTTOFIX(100);
-				} else {
-					t = FIXTOINT(css_unit_len2device_px(
-							box->style,
-							&c->unit_len_ctx,
-							vpos, vunit));
-				}
+				t = FIXTOINT(css_unit_len2device_px_of(
+						box->style, &c->unit_len_ctx,
+						vpos, vunit, INTTOFIX(height - h)));
 
 				/* Redraw area depends on background-repeat */
 				switch (css_computed_background_repeat(
@@ -375,7 +594,7 @@ html_object_callback(hlcache_handle *object,
 				data.redraw.y += y + box->padding[TOP];
 			}
 
-			content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
+			redraw_object(c, box, &data);
 		}
 		break;
 
@@ -501,6 +720,16 @@ html_object_callback(hlcache_handle *object,
 		break;
 	}
 
+	if (event->type == CONTENT_MSG_DONE)
+		html_object_event(c, box, o->background, "load");
+	else if (event->type == CONTENT_MSG_ERROR)
+		html_object_event(c, box, o->background, "error");
+	if (object_is_there(c, o) == false) {
+		html_proceed_to_done(c);
+		return NSERROR_OK;
+	}
+	box = o->box;
+
 	if (c->base.status == CONTENT_STATUS_READY &&
 	    c->base.active == 0 &&
 	    (event->type == CONTENT_MSG_LOADING ||
@@ -509,32 +738,9 @@ html_object_callback(hlcache_handle *object,
 		/* all objects have arrived */
 		content__reformat(&c->base, false, c->base.available_width,
 				c->base.available_height);
-		content_set_done(&c->base);
-	} else if (nsoption_bool(incremental_reflow) &&
-		   event->type == CONTENT_MSG_DONE &&
-		   box != NULL &&
-		   !(box->flags & REPLACE_DIM) &&
-		   (c->base.status == CONTENT_STATUS_READY ||
-		    c->base.status == CONTENT_STATUS_DONE)) {
-		/* 1) the configuration option to reflow pages while
-		 *      objects are fetched is set
-		 * 2) an object is newly fetched & converted,
-		 * 3) the box's dimensions need to change due to being replaced
-		 * 4) the object's parent HTML is ready for reformat,
-		 */
-		uint64_t ms_now;
-		nsu_getmonotonic_ms(&ms_now);
-		if (ms_now > c->base.reformat_time) {
-			/* The time since the previous reformat is
-			 *  more than the configured minimum time
-			 *  between reformats so reformat the page to
-			 *  display newly fetched objects
-			 */
-			content__reformat(&c->base,
-					  false,
-					  c->base.available_width,
-					  c->base.available_height);
-		}
+		html_set_done(c);
+	} else if (event->type == CONTENT_MSG_DONE && box != NULL) {
+		show_object(c, box, o->background);
 	}
 
 	return NSERROR_OK;
@@ -567,6 +773,7 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
 		/* remove existing object */
 		if (content_get_status(object->content) != CONTENT_STATUS_DONE) {
 			c->base.active--;
+			object->loading = false;
 			NSLOG(netsurf, INFO, "%d fetches active",
 			      c->base.active);
 		}
@@ -714,21 +921,8 @@ nserror html_object_close_objects(html_content *html)
 /* exported interface documented in html/object.h */
 nserror html_object_free_objects(html_content *html)
 {
-	while (html->object_list != NULL) {
-		struct content_html_object *victim = html->object_list;
-
-		if (victim->content != NULL) {
-			NSLOG(netsurf, INFO, "object %p", victim->content);
-
-			if (content_get_type(victim->content) == CONTENT_HTML) {
-				guit->misc->schedule(-1, html_object_refresh, victim);
-			}
-			hlcache_handle_release(victim->content);
-		}
-
-		html->object_list = victim->next;
-		free(victim);
-	}
+	html_object_free_list(html, html->object_list);
+	html->object_list = NULL;
 	return NSERROR_OK;
 }
 
@@ -747,7 +941,10 @@ html_fetch_object(html_content *c,
 	nserror error;
 
 	/* If we've already been aborted, don't bother attempting the fetch */
-	if (c->aborted)
+	if (c->aborted || c->early_layout)
+		return true;
+
+	if (box != NULL && html_object_reuse(c, url, box, background))
 		return true;
 
 	child.charset = c->encoding;
@@ -770,6 +967,8 @@ html_fetch_object(html_content *c,
 	object->box = box;
 	object->permitted_types = permitted_types;
 	object->background = background;
+	object->url = nsurl_ref(url);
+	object->loading = (box != NULL);
 
 	error = hlcache_handle_retrieve(url,
 					HLCACHE_RETRIEVE_SNIFF_TYPE,
@@ -781,6 +980,7 @@ html_fetch_object(html_content *c,
 					object->permitted_types,
 					&object->content);
 	if (error != NSERROR_OK) {
+		nsurl_unref(object->url);
 		free(object);
 		return error != NSERROR_NOMEM;
 	}
@@ -792,6 +992,7 @@ html_fetch_object(html_content *c,
 	c->num_objects++;
 	if (box != NULL) {
 		c->base.active++;
+	object->loading = true;
 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
 	}
 

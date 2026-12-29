@@ -261,6 +261,7 @@ bool box_textarea_create_textarea(html_content *html,
 	dom_exception err;
 	textarea_setup ta_setup;
 	textarea_flags ta_flags;
+	enum css_overflow_e overflow;
 	plot_font_style_t fstyle = {
 		.family = PLOT_FONT_FAMILY_SANS_SERIF,
 		.size = 10 * PLOT_STYLE_SCALE,
@@ -275,6 +276,8 @@ bool box_textarea_create_textarea(html_content *html,
 	const char *text;
 
 	assert(gadget != NULL);
+	if (gadget->data.text.ta != NULL)
+		return true;
 	assert(gadget->type == GADGET_TEXTAREA ||
 			gadget->type == GADGET_TEXTBOX ||
 			gadget->type == GADGET_PASSWORD);
@@ -283,6 +286,10 @@ bool box_textarea_create_textarea(html_content *html,
 		dom_html_text_area_element *textarea =
 				(dom_html_text_area_element *) node;
 		ta_flags = TEXTAREA_MULTILINE;
+		overflow = css_computed_overflow_y(box->style);
+		if (overflow == CSS_OVERFLOW_HIDDEN ||
+				overflow == CSS_OVERFLOW_CLIP)
+			ta_flags |= TEXTAREA_NO_BARS;
 
 		err = dom_html_text_area_element_get_read_only(
 				textarea, &read_only);

@@ -545,3 +545,13 @@ html_textselection_get_end(struct content *c, unsigned *end_idx)
 
 	return NSERROR_OK;
 }
+
+
+/* exported interface documented in html/textselection.h */
+void html_need_labels(struct html_content *c)
+{
+	if (c->labels_stale == false || c->layout == NULL)
+		return;
+	c->labels_stale = false;
+	selection_reinit(c->sel);
+}

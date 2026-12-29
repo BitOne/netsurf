@@ -24,7 +24,7 @@
 #ifndef NETSURF_PLOT_STYLE_H
 #define NETSURF_PLOT_STYLE_H
 
-#include <stdint.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <libwapcaplet/libwapcaplet.h>
 #include "netsurf/types.h"
@@ -70,6 +70,67 @@ typedef enum {
 } plot_operation_type_t;
 
 
+/** Kinds of paint for paths that are not one colour */
+enum plot_paint_type {
+	PLOT_PAINT_LINEAR,	/**< Gradient along a line */
+	PLOT_PAINT_RADIAL,	/**< Gradient between two circles */
+	PLOT_PAINT_TILE,	/**< Picture that is repeated */
+	/** Gradient around x1 and y1 that starts at the angle r */
+	PLOT_PAINT_CONIC
+};
+
+/** What a gradient does before its start and after its end */
+enum plot_spread {
+	PLOT_SPREAD_PAD,
+	PLOT_SPREAD_REFLECT,
+	PLOT_SPREAD_REPEAT
+};
+
+/** Colour at a place of a gradient */
+struct plot_stop {
+	float offset;		/**< Place from 0 to 1, never decreasing */
+	float part[4];		/**< Red, green, blue, opacity: 0 to 255 */
+};
+
+/** What a tile does outside of its own place */
+enum plot_edge {
+	PLOT_EDGE_REPEAT,	/**< It is there again */
+	PLOT_EDGE_STRETCH,	/**< Its last pixels go on */
+	PLOT_EDGE_NONE		/**< Nothing is painted */
+};
+
+/** Paint for paths that is not one colour */
+struct plot_paint {
+	enum plot_paint_type type;
+	/** Matrix from the space of the paint to that of the path */
+	float matrix[6];
+	/** Start and end of a line, or centre of the circle and focus */
+	float x1, y1, x2, y2;
+	float r;		/**< Radius of the circle */
+	float focus_r;		/**< Radius of the circle at the focus */
+	enum plot_spread spread;
+	const struct plot_stop *stop;
+	unsigned int stop_count;
+	/** Pixels of a tile with red in the lowest byte. The colour is not
+	 * multiplied by the opacity. */
+	const uint32_t *pixels;
+	int columns, rows;	/**< Size of the tile in pixels */
+	float width, height;	/**< Size of the tile in its space */
+	enum plot_edge edge_x;	/**< At the left and right of a tile */
+	enum plot_edge edge_y;	/**< Above and below a tile */
+	bool sharp;		/**< Do not mix the pixels of a tile */
+};
+
+/** Path that hides all that is outside of it */
+struct plot_clip {
+	const float *path;
+	unsigned int length;
+	float matrix[6];	/**< Matrix to the space of the drawn path */
+	bool even_odd;
+	/** Follows a path that has to be seen as one shape with this one */
+	bool joined;
+};
+
 /**
  * Plot style for stroke/fill plotters
  */
@@ -79,6 +140,26 @@ typedef struct plot_style_s {
 	colour stroke_colour; /**< Colour of stroke */
 	plot_operation_type_t fill_type; /**< Fill plot type */
 	colour fill_colour; /**< Colour of fill */
+	uint8_t stroke_clear; /**< 255 minus the opacity of a path stroke */
+	uint8_t fill_clear; /**< 255 minus the opacity of a path fill */
+	bool fill_even_odd; /**< Fill rule for paths */
+	bool stroke_round_end; /**< Path strokes have round ends */
+	bool stroke_square_end; /**< Path strokes have square ends */
+	bool stroke_round_join; /**< Path strokes have round joins */
+	bool stroke_bevel_join; /**< Path strokes have flat joins */
+	bool stroke_no_dots; /**< Lines without a length have no ends */
+	/** Width of a path stroke if it is not 0, stroke_width is too coarse
+	 * for paths that a matrix enlarges */
+	float stroke_size;
+	/** Longest corner of a path stroke in widths, 0 for the usual one */
+	float stroke_miter;
+	const float *dash; /**< Lengths of dashes and gaps, or NULL */
+	unsigned int dash_count; /**< Number of lengths */
+	float dash_start; /**< Place in the dashes where paths start */
+	const struct plot_paint *fill_paint; /**< Instead of the colour */
+	const struct plot_paint *stroke_paint; /**< Instead of the colour */
+	const struct plot_clip *clip; /**< Shapes that clip a path, or NULL */
+	unsigned int clip_count; /**< Number of these shapes */
 } plot_style_t;
 
 
@@ -103,7 +184,97 @@ typedef enum {
 	FONTF_ITALIC = 1,
 	FONTF_OBLIQUE = 2,
 	FONTF_SMALLCAPS = 4,
+	FONTF_LTR = 8, /**< All of the text goes from left to right */
+	FONTF_RTL = 16, /**< All of the text goes from right to left */
 } plot_font_flags_t;
+
+/** A feature of a font or an axis of a variable font. */
+struct plot_font_setting {
+	uint32_t tag; /**< Its four letters, the first one in the high byte */
+	float value; /**< What it is set to */
+	/** Family that the setting is for, or NULL for all */
+	lwc_string *family;
+};
+
+/** Which letters are small capitals */
+enum plot_font_caps {
+	PLOT_FONT_CAPS_NONE,
+	PLOT_FONT_CAPS_SMALL,
+	PLOT_FONT_CAPS_ALL_SMALL,
+	PLOT_FONT_CAPS_PETITE,
+	PLOT_FONT_CAPS_ALL_PETITE,
+	PLOT_FONT_CAPS_UNICASE,
+	PLOT_FONT_CAPS_TITLING
+};
+
+/** Small letters above or below the line */
+enum plot_font_position {
+	PLOT_FONT_POSITION_NORMAL,
+	PLOT_FONT_POSITION_SUB,
+	PLOT_FONT_POSITION_SUPER
+};
+
+/** How characters that can be an emoji look */
+enum plot_font_emoji {
+	PLOT_FONT_EMOJI_NORMAL,
+	PLOT_FONT_EMOJI_TEXT,
+	PLOT_FONT_EMOJI_EMOJI,
+	PLOT_FONT_EMOJI_UNICODE
+};
+
+/** A measure of a font that font-size-adjust keeps the same */
+enum plot_font_measure {
+	PLOT_FONT_MEASURE_NONE,
+	PLOT_FONT_MEASURE_EX_HEIGHT,
+	PLOT_FONT_MEASURE_CAP_HEIGHT,
+	PLOT_FONT_MEASURE_CH_WIDTH,
+	PLOT_FONT_MEASURE_IC_WIDTH,
+	PLOT_FONT_MEASURE_IC_HEIGHT,
+	PLOT_FONT_MEASURE_UNDERLINE_PLACE,
+	PLOT_FONT_MEASURE_UNDERLINE_SIZE
+};
+
+/**
+ * What a style says about its font besides the usual.
+ *
+ * Styles that say the same share one of these, so that the pointers can be
+ * compared. They are never changed or freed.
+ */
+struct plot_font_details {
+	/** Features to turn on or off, a later one wins. Those from
+	 * late_features on are stronger than letter spacing. */
+	const struct plot_font_setting *features;
+	const struct plot_font_setting *axes; /**< Axes, a later one wins */
+	unsigned int feature_count; /**< Number of features */
+	unsigned int late_features; /**< Those from font-variant and so on */
+	unsigned int axis_count; /**< Number of axes */
+	const char *language; /**< Language of the text, or NULL */
+	/** OpenType name of a language that is used instead, or NULL */
+	const char *system;
+	float stretch; /**< Width of the letters in percent, 100 is normal */
+	float angle; /**< Slant in degrees if the style is oblique */
+	float adjust; /**< Size of the measure in parts of the font size */
+	uint8_t measure; /**< An enum plot_font_measure */
+	uint8_t caps; /**< An enum plot_font_caps */
+	uint8_t position; /**< An enum plot_font_position */
+	uint8_t emoji; /**< An enum plot_font_emoji */
+	bool kerning; /**< Kerning was asked for, also around spaces */
+	bool no_optical; /**< The size does not change the optical size */
+	bool no_bold; /**< Do not make bold letters from others */
+	bool no_slant; /**< Do not slant letters */
+	bool no_caps; /**< Do not make small capitals from capitals */
+	bool no_position; /**< Do not make letters above or below the line */
+	bool adjust_font; /**< The size of the first font is the measure */
+};
+
+/** How the letters of a text stand on their line. */
+enum plot_font_turn {
+	PLOT_FONT_FLAT, /**< horizontal text */
+	PLOT_FONT_MIXED, /**< turned to the right, wide letters stand upright */
+	PLOT_FONT_RIGHT, /**< all are turned to the right */
+	PLOT_FONT_LEFT, /**< all are turned to the left */
+	PLOT_FONT_UPRIGHT /**< all stand upright */
+};
 
 /**
  * Font style for plotting
@@ -117,12 +288,98 @@ typedef struct plot_font_style {
 	lwc_string * const * families;
 	plot_font_generic_family_t family; /**< Generic family to plot with */
 	plot_style_fixed size; /**< Font size, in pt */
-	int weight; /**< Font weight: value in range [100,900] as per CSS */
+	int weight; /**< Font weight: value in range [1,1000] as per CSS */
 	plot_font_flags_t flags; /**< Font flags */
 	colour background; /**< Background colour to blend to, if appropriate */
 	colour foreground; /**< Colour of text */
+	const void *document; /**< Page whose own fonts may be used, or NULL */
+	/** Pixels to add after each character, times 1024 */
+	int letter_spacing;
+	int word_spacing; /**< The same for each space */
+	int stretch; /**< The same where a justified line can grow */
+	bool stretch_all; /**< A justified line can grow after all characters */
+	const struct plot_font_details *details; /**< More, or NULL if usual */
+	uint8_t turn; /**< An enum plot_font_turn */
+	bool turned; /**< Paint as turn says, or else as horizontal text */
+	/** Scale since the text was measured, 0 if it never changed */
+	float zoom;
+	plot_style_fixed measured; /**< Font size that the text was measured with */
 } plot_font_style_t;
 
+/**
+ * Scale the font of text that was measured before. Its letters keep their
+ * places in the scaled text.
+ */
+static inline void plot_font_style_scale(plot_font_style_t *style, float scale)
+{
+	if (scale == 1.0f)
+		return;
+	if (style->zoom == 0) {
+		style->zoom = 1;
+		style->measured = style->size;
+	}
+	style->zoom *= scale;
+	style->size *= scale;
+	style->letter_spacing *= scale;
+	style->word_spacing *= scale;
+	style->stretch *= scale;
+}
+
+
+/** What a font of a page is for. */
+struct plot_font_face {
+	const void *document; /**< The page */
+	const void *owner; /**< Who gave the font */
+	lwc_string *family; /**< Name of its family */
+	int weight_min; /**< Smallest weight that it has */
+	int weight_max; /**< Largest weight that it has */
+	bool italic; /**< It is an italic font */
+	bool any_weight; /**< The range of weights was not told */
+	bool any_width; /**< The range of widths was not told */
+	bool any_angle; /**< The slant was not told */
+	float width_min; /**< Smallest width of its letters in percent */
+	float width_max; /**< Largest width of its letters */
+	float angle_min; /**< Smallest slant in degrees, 0 if it has none */
+	float angle_max; /**< Largest slant in degrees */
+	float size_adjust; /**< Size of its letters in percent */
+	float ascent; /**< Ascent in percent of the size, or less than 0 */
+	float descent; /**< Descent in percent of the size, or less than 0 */
+	float line_gap; /**< Line gap in percent of the size, or less than 0 */
+	const struct plot_font_details *details; /**< Settings, or NULL */
+	const uint32_t *ranges; /**< First and last character of each range */
+	size_t range_count; /**< Number of ranges, 0 for all characters */
+	int order; /**< Place in the style sheets, a later one goes first */
+};
+
+/** What a style asks of a font in a family. */
+struct plot_font_want {
+	int weight; /**< The weight */
+	bool italic; /**< An italic font */
+	float angle; /**< Slant in degrees if it is not italic, 0 for none */
+	float width; /**< Width of the letters in percent */
+};
+
+/**
+ * Tell what a style asks of a font.
+ *
+ * \param weight   weight of the style
+ * \param flags    flags of the style
+ * \param details  more of the style, or NULL
+ * \param want     updated to what it asks
+ */
+void plot_font_wanted(int weight, plot_font_flags_t flags,
+		const struct plot_font_details *details,
+		struct plot_font_want *want);
+
+/**
+ * Tell how badly a font fits a style.
+ *
+ * \param face  what the font is for
+ * \param want  what the style asks
+ * \return a number that is smaller for a better font
+ */
+int64_t plot_font_misfit(const struct plot_font_face *face,
+		const struct plot_font_want *want);
 
 /* Darken a colour by taking seven eighths of each channel's intensity */
 #define half_darken_colour(c1)						\

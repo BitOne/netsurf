@@ -87,6 +87,35 @@ union html_focus_owner {
 	struct box *content;
 };
 
+/** Type given to SVG files that are shown as documents */
+#define HTML_SVG_TYPE "application/x-svg-document"
+
+/** A style sheet of a script, which many trees can use */
+struct html_shared_sheet {
+	struct html_shared_sheet *next;
+	unsigned int id; /**< number that the script side gave to the text */
+	unsigned int uses; /**< number of places that use it */
+	css_stylesheet *sheet;
+};
+
+/** Style sheet that is in the selection context of a page */
+struct html_used_sheet {
+	css_stylesheet *sheet; /**< only to compare */
+	css_origin origin;
+	struct dom_string *media; /**< media it is for, or NULL for all */
+	struct dom_node *root; /**< its shadow root, or NULL */
+	struct dom_node *owner; /**< element around it, only to compare */
+	unsigned int loaded; /**< serial of a sheet from a file, which can be
+			      * gone already, 0 for all others */
+};
+
+/** Use of a style sheet of a script by a tree */
+struct html_adopted {
+	struct dom_node *root; /**< shadow root, or NULL for the document */
+	unsigned int index; /**< place in the list of the tree */
+	struct html_shared_sheet *shared;
+};
+
 /**
  * Data specific to CONTENT_HTML.
  */
@@ -95,7 +124,12 @@ typedef struct html_content {
 
 	dom_hubbub_parser *parser; /**< Parser object handle */
 	bool parse_completed; /**< Whether the parse has been completed */
+	bool xml; /**< Whether the document is parsed as XML */
+	bool xml_parsed; /**< Whether the XML parser has run */
 	bool conversion_begun; /**< Whether or not the conversion has begun */
+
+	/** Breaks between the columns that are laid out, or NULL */
+	struct column_breaks *breaks;
 
 	/** Document tree */
 	dom_document *document;
@@ -138,8 +172,6 @@ typedef struct html_content {
 	void *box_conversion_context;
 	/** Box tree, or NULL. */
 	struct box *layout;
-	/** Document background colour. */
-	colour background_colour;
 
 	/** Font callback table */
 	const struct gui_layout_table *font_func;
@@ -161,6 +193,26 @@ typedef struct html_content {
 	css_media media;
 	/** CSS length conversion context for document. */
 	css_unit_ctx unit_len_ctx;
+
+	/** Pictures of elements without a box */
+	struct loose_image *loose_images;
+	/** Pictures that wait until they are near to the window, or did */
+	struct html_lazy_image *lazy_images;
+	/** Number of these that wait */
+	unsigned int lazy_waiting;
+	/** What was scrolled, for the events of the scripts */
+	struct html_scrolled *scrolled;
+	/** Place of the window that the scripts know about */
+	int scrolled_x, scrolled_y;
+	/** Place of the caret of a text that scripts edit, or NULL */
+	struct dom_node *caret_node;
+	unsigned int caret_at;
+	/** Names of pictures that scripts have made */
+	struct image_blob *image_blobs;
+	/** How many of them are not there yet */
+	int loose_loading;
+	/** The pictures of hidden elements were asked for */
+	bool looked_for_images;
 	/**< Universal selector */
 	lwc_string *universal;
 
@@ -172,6 +224,135 @@ typedef struct html_content {
 	struct form *forms;
 	/** Hash table of imagemaps. */
 	struct imagemap **imagemaps;
+
+	/** Address set by a script without loading it */
+	struct nsurl *script_url;
+	/** Number of pages that scripts added before and after this one */
+	int script_back, script_forward;
+	/** Script that runs now */
+	struct dom_node *running_script;
+	/** Scripts added to the tree that did not run yet */
+	struct html_inserted_script *inserted_scripts;
+	/** Last change that touched all styles, see html/styles.c */
+	uint32_t styles_changed;
+
+	/** Number of the current build of the box tree, never 0 */
+	unsigned int build;
+	/** Time of the last build, for \ref dom_script_changed */
+	uint32_t built_time;
+	/** Svg elements that show elements outside of them, see html/xml.c */
+	struct html_svg_user *svg_users;
+	/** Other drawings that svg elements show parts of */
+	struct html_svg_file *svg_files;
+	/** Filters, masks and clip paths in use, see html/filter.c */
+	struct html_reference *references;
+	/** Scroll positions for the boxes of the next layout */
+	struct kept_scroll *kept_scroll;
+	/** Texts of the page depend on their place, see html/generated.c */
+	bool has_generated;
+	/** Boxes of the last build may be used again */
+	bool keep_boxes;
+	/** All boxes must be made again */
+	bool drop_boxes;
+	/** Some length depends on the size of letters in a font */
+	bool font_units;
+	/** Too many styles have such lengths to remember them */
+	bool font_units_all;
+	/** The style attribute of this node is being changed */
+	struct dom_node *style_attribute;
+	/** Number of the current layout */
+	unsigned int layout_number;
+	/** Changes when all remembered layouts are wrong */
+	unsigned int layout_epoch;
+	/** Size of the window in the last layout */
+	int layout_width;
+	int layout_height;
+	/** Module scripts still load, so the page is not loaded yet */
+	bool modules_loading;
+	/** Last mouse position in the page, buttons and modifier keys */
+	int mouse_x, mouse_y, mouse_button, mouse_keys;
+
+	/** Fonts from the style sheets */
+	struct html_font *fonts;
+	/** What texts of the page asked for */
+	struct html_font_want *font_wants;
+	/** Number of style selection contexts that were made */
+	unsigned int selections;
+
+	/** Animations, NULL as long as there are none */
+	struct html_animations *animations;
+
+	/** Positioned boxes, the first is the page */
+	struct html_layer *layers;
+	int layer_count;
+	/** A background or box does not move when the page scrolls */
+	bool has_fixed;
+	/** Whether a style has vertical text. */
+	bool has_vertical;
+	/** Whether a layout showed or hid a scroll bar of a box. */
+	bool bars_changed;
+	/** Boxes got other styles without a new build of the tree. */
+	bool layers_stale;
+	/** The places of texts for a selection are not made yet. */
+	bool labels_stale;
+	/** Whether a box with round corners cuts its content. */
+	bool has_round_clip;
+	/** Boxes share a space, see html/space.h. */
+	bool has_space;
+	/** Whether a box has a sticky position. */
+	bool has_sticky;
+
+	/** Replaced style sheets that the selection context still uses */
+	css_stylesheet **old_sheets;
+	/** Number of the script that waits for style sheets, or 0 */
+	unsigned int waiting_script;
+	/** Style sheets that a script made for the document */
+	struct html_adopted *adopted_sheets;
+	unsigned int adopted_sheet_count;
+	/** The sheets of scripts, each one once */
+	struct html_shared_sheet *shared_sheets;
+	int old_sheet_count;
+	/** The selection context was made before the page was complete */
+	bool early_layout; /**< the layout is for scripts only */
+	int early_x; /**< scroll place set by scripts while loading */
+	int early_y; /**< the same from top to bottom */
+
+	/** Objects of the previous box tree during an update */
+	struct content_html_object *old_objects;
+	/** Form controls that belong to no form */
+	struct form *loose_controls;
+	/** The document has image maps */
+	bool has_maps;
+	/** The document has frames inside the page */
+	bool has_iframes;
+	/** The document changed since the box tree was built */
+	bool dirty;
+	/** The size of an object changed since the last layout */
+	bool laid_out; /**< a layout was made since containers were compared */
+	bool relayout;
+	/** The elements changed since the style sheets were looked for */
+	bool scan_stale;
+	/** The parser made a template element */
+	bool has_templates;
+	/** Number of style sheets when they were looked for */
+	unsigned int scanned_sheets;
+	/** The set of style sheets changed */
+	bool sheets_dirty;
+	/** Some sheet has other rules than before, or can have */
+	bool sheets_replaced;
+	/** Sheets in the selection context */
+	struct html_used_sheet *used_sheets;
+	unsigned int used_sheet_count;
+	/** An update of the box tree is planned */
+	bool rebuild_planned;
+	/** An update of the box tree is running */
+	bool rebuilding;
+	/** The last update of the box tree worked */
+	bool rebuild_ok;
+	/** The load event was fired */
+	bool loaded;
+	/** Duration of the last update in milliseconds */
+	int rebuild_ms;
 
 	/** Browser window containing this document, or NULL if not open. */
 	struct browser_window *bw;
@@ -237,6 +418,9 @@ void html__redraw_a_box(html_content *htmlc, struct box *box);
 void html_finish_conversion(html_content *htmlc);
 
 
+/** Free a list of descriptions of inline frames. */
+void html_destroy_iframe(struct content_html_iframe *iframe);
+
 /**
  * Test if an HTML content conversion can begin
  *
@@ -245,6 +429,15 @@ void html_finish_conversion(html_content *htmlc);
  */
 bool html_can_begin_conversion(html_content *htmlc);
 
+
+/** Tell if a script element of any page runs now. */
+bool html_runs_page_script(void);
+
+/** Run the script that waits for style sheets, if they are all there. */
+void html_script_sheets_changed(html_content *c);
+
+/** Get the size of the window and the font sizes. */
+void html_get_dimensions(html_content *htmlc);
 
 /**
  * Begin conversion of an HTML document
@@ -305,6 +498,12 @@ bool html_redraw_borders(struct box *box, int x_parent, int y_parent,
 		const struct redraw_context *ctx);
 
 
+/**
+ * Get the width of a border on the screen. A border that is there stays at
+ * least one pixel wide.
+ */
+int html_scaled_border(const struct box *box, int side, float scale);
+
 bool html_redraw_inline_borders(struct box *box, struct rect b,
 		const struct rect *clip, float scale, bool first, bool last,
 		const struct redraw_context *ctx);
@@ -313,10 +512,24 @@ bool html_redraw_inline_borders(struct box *box, struct rect b,
 /* in html/script.c */
 dom_hubbub_error html_process_script(void *ctx, dom_node *node);
 
+/**
+ * Run a module script that a script of the page added.
+ *
+ * \return whether it is a module script
+ */
+bool html_run_module(struct html_content *c, dom_node *node);
+
 
 /* in html/forms.c */
 struct form *html_forms_get_forms(const char *docenc, dom_html_document *doc);
-struct form_control *html_forms_get_control_for_node(struct form *forms,
+/**
+ * Add a form of the document that a script made, if it is not known yet.
+ *
+ * \param content  content of the document
+ * \param node     form element
+ */
+void html_forms_add(struct html_content *content, dom_node *node);
+struct form_control *html_forms_get_control_for_node(struct html_content *content,
 		dom_node *node);
 
 
@@ -367,5 +580,8 @@ extern struct dom_string *html_dom_string_polygon;
 extern struct dom_string *html_dom_string_text_javascript;
 extern struct dom_string *html_dom_string_type;
 extern struct dom_string *html_dom_string_src;
+
+/** Note the style that the unit rem refers to, and keep it. */
+void html_hold_root_style(html_content *c, const css_computed_style *style);
 
 #endif

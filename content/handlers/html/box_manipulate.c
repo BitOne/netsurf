@@ -26,8 +26,11 @@
  */
 
 
+#include <limits.h>
 #include "utils/errors.h"
 #include "utils/talloc.h"
+#include "netsurf/browser_window.h"
+#include "desktop/frames.h"
 #include "utils/nsurl.h"
 #include "netsurf/types.h"
 #include "netsurf/mouse.h"
@@ -38,6 +41,7 @@
 #include "html/interaction.h"
 #include "html/box.h"
 #include "html/box_manipulate.h"
+#include "html/box_inspect.h"
 
 
 /**
@@ -59,6 +63,9 @@ static int box_talloc_destructor(struct box *b)
 		css_select_results_destroy(b->styles);
 		b->styles = NULL;
 	}
+
+	if (b->iframe != NULL)
+		browser_window_forget_box(b->iframe);
 
 	if (b->href != NULL)
 		nsurl_unref(b->href);
@@ -107,6 +114,7 @@ box_create(css_select_results *styles,
 	talloc_set_destructor(box, box_talloc_destructor);
 
 	box->type = BOX_INLINE;
+	box->build = 0;
 	box->flags = 0;
 	box->flags = style_owned ? (box->flags | STYLE_OWNED) : box->flags;
 	box->styles = styles;
@@ -119,6 +127,11 @@ box_create(css_select_results *styles,
 	for (i = 0; i != 4; i++)
 		box->margin[i] = box->padding[i] = box->border[i].width = 0;
 	box->scroll_x = box->scroll_y = NULL;
+	box->shift_x = box->shift_y = 0;
+	box->stick_x = box->stick_y = 0;
+	box->reach = box->clear_level = 0;
+	box->flat = false;
+	box->scrolls_back = false;
 	box->min_width = 0;
 	box->max_width = UNKNOWN_MAX_WIDTH;
 	box->byte_offset = 0;
@@ -139,10 +152,33 @@ box_create(css_select_results *styles,
 	box->inline_end = NULL;
 	box->float_children = NULL;
 	box->float_container = NULL;
+	box->known = NULL;
+	box->is_caption = box->part_hidden = box->height_limits = false;
+	box->ruby = RUBY_NONE;
+	box->height_free = false;
+	box->control = 0;
+	box->from_bottom = false;
+	box->mode = 0;
+	box->multicol = NULL;
+	box->gaps = NULL;
+	box->holder = NULL;
+	box->tracks = NULL;
+	box->transform = NULL;
 	box->next_float = NULL;
 	box->cached_place_below_level = 0;
-	box->list_value = 1;
+	box->baseline = INT_MIN;
 	box->list_marker = NULL;
+	box->generated = NULL;
+	box->space_style = NULL;
+	box->stretch = 0;
+	box->language = TEXT_OTHER;
+	box->hyphen = box->fitted = false;
+	box->level = box->space_level = box->para = 0;
+	box->bidi = box->space_left = false;
+	box->contents = NULL;
+	box->density = 0;
+	box->natural[0] = box->natural[1] = 0;
+	box->caption[0] = box->caption[1] = 0;
 	box->col = NULL;
 	box->gadget = NULL;
 	box->usemap = NULL;
@@ -152,6 +188,7 @@ box_create(css_select_results *styles,
 	box->object_params = NULL;
 	box->iframe = NULL;
 	box->node = NULL;
+	box->text_node = NULL;
 
 	return box;
 }
@@ -257,6 +294,8 @@ box_handle_scrollbars(struct content *c,
 	struct html_scrollbar_data *data;
 	int visible_width, visible_height;
 	int full_width, full_height;
+	int back_x, back_y;
+	int bar = box_hides_bars(box) ? 0 : SCROLLBAR_WIDTH;
 	nserror res;
 
 	if (!bottom && box->scroll_x != NULL) {
@@ -282,12 +321,16 @@ box_handle_scrollbars(struct content *c,
 
 	full_width = ((box->descendant_x1 - box->border[RIGHT].width) >
 			visible_width) ?
-			box->descendant_x1 + box->padding[RIGHT] :
+			box->descendant_x1 - box->border[RIGHT].width :
 			visible_width;
 	full_height = ((box->descendant_y1 - box->border[BOTTOM].width) >
 			visible_height) ?
-			box->descendant_y1 + box->padding[BOTTOM] :
+			box->descendant_y1 - box->border[BOTTOM].width :
 			visible_height;
+
+	box_scroll_back(box, &back_x, &back_y);
+	full_width += back_x;
+	full_height += back_y;
 
 	if (right) {
 		if (box->scroll_y == NULL) {
@@ -307,6 +350,9 @@ box_handle_scrollbars(struct content *c,
 			if (res != NSERROR_OK) {
 				return res;
 			}
+			scrollbar_set(box->scroll_y, box->shift_y + back_y,
+					false);
+			box->shift_y = 0;
 		} else  {
 			scrollbar_set_extents(box->scroll_y,
 					      visible_height,
@@ -323,7 +369,7 @@ box_handle_scrollbars(struct content *c,
 			data->c = c;
 			data->box = box;
 			res = scrollbar_create(true,
-					       visible_width - (right ? SCROLLBAR_WIDTH : 0),
+					       visible_width - (right ? bar : 0),
 					       full_width,
 					       visible_width,
 					       data,
@@ -332,10 +378,13 @@ box_handle_scrollbars(struct content *c,
 			if (res != NSERROR_OK) {
 				return res;
 			}
+			scrollbar_set(box->scroll_x, box->shift_x + back_x,
+					false);
+			box->shift_x = 0;
 		} else {
 			scrollbar_set_extents(box->scroll_x,
 					visible_width -
-					(right ? SCROLLBAR_WIDTH : 0),
+					(right ? bar : 0),
 					visible_width, full_width);
 		}
 	}

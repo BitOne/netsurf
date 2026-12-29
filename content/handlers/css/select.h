@@ -44,6 +44,14 @@ typedef struct nscss_select_ctx
 css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		const char *charset, const char *url, bool allow_quirks);
 
+/** Parse a style sheet that needs no fetch, NULL if it does. */
+css_stylesheet *nscss_create_sheet(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks);
+
+/** Tell if an element matches the argument of a :has() seen before. */
+bool nscss_has(nscss_select_ctx *ctx, dom_node *n, const void *list,
+		const css_media *media);
+
 css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 		const css_media *media,
 		const css_unit_ctx *unit_len_ctx,

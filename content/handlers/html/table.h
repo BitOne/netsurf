@@ -31,19 +31,6 @@ struct box;
 
 
 /**
- * Determine the column width types for a table.
- *
- * \param unit_len_ctx Length conversion context
- * \param table box of type BOX_TABLE
- * \return true on success, false on memory exhaustion
- *
- * The table->col array is allocated and type and width are filled in for each
- * column.
- */
-bool table_calculate_column_types(const css_unit_ctx *unit_len_ctx,	struct box *table);
-
-
-/**
  * Calculate used values of border-{trbl}-{style,color,width} for table cells.
  *
  * \param unit_len_ctx Length conversion context

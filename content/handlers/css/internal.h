@@ -32,4 +32,14 @@
  */
 css_error nscss_resolve_url(void *pw, const char *base, lwc_string *rel, lwc_string **abs);
 
+/**
+ * Describe a font of the system, such as the one for menus.
+ *
+ * \param pw    unused
+ * \param name  name in a style sheet
+ * \param font  updated to the font
+ * \return CSS_OK, or CSS_INVALID if there is no such font
+ */
+css_error nscss_system_font(void *pw, lwc_string *name, css_system_font *font);
+
 #endif

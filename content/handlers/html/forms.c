@@ -21,13 +21,18 @@
  * HTML form handling implementation
  */
 
+#include <limits.h>
+#include <strings.h>
 #include <string.h>
 
 #include "utils/config.h"
 #include "utils/corestrings.h"
 #include "utils/log.h"
 
+#include <dom/core/script.h>
+
 #include "html/form_internal.h"
+#include "desktop/textarea.h"
 #include "html/private.h"
 
 /**
@@ -264,6 +269,68 @@ out:
 		dom_string_unref(ds_name);
 
 	return control;
+}
+
+/** Get the type of gadget of an input element. */
+static form_control_type input_gadget_type(dom_html_input_element *input)
+{
+	static const struct {
+		const char *name;
+		form_control_type type;
+	} types[] = {
+		{ "password", GADGET_PASSWORD }, { "file", GADGET_FILE },
+		{ "hidden", GADGET_HIDDEN }, { "checkbox", GADGET_CHECKBOX },
+		{ "radio", GADGET_RADIO }, { "submit", GADGET_SUBMIT },
+		{ "reset", GADGET_RESET }, { "button", GADGET_BUTTON },
+		{ "image", GADGET_IMAGE }
+	};
+	form_control_type type = GADGET_TEXTBOX;
+	dom_string *name = NULL;
+	size_t i;
+
+	dom_html_input_element_get_type(input, &name);
+	if (name == NULL)
+		return type;
+	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+		if (strcasecmp(types[i].name, dom_string_data(name)) == 0)
+			type = types[i].type;
+	dom_string_unref(name);
+	return type;
+}
+
+/** Tell if a type of gadget holds one line of text. */
+static bool is_text_gadget(form_control_type type)
+{
+	return type == GADGET_TEXTBOX || type == GADGET_PASSWORD;
+}
+
+/** Follow a change of the type of an input element. */
+static void update_gadget_type(struct form_control *control)
+{
+	form_control_type type = input_gadget_type(
+			(dom_html_input_element *)control->node);
+
+	if (type == control->type)
+		return;
+	if (is_text_gadget(control->type)) {
+		if (control->data.text.initial != NULL)
+			dom_string_unref(control->data.text.initial);
+		if (control->data.text.ta != NULL)
+			textarea_destroy(control->data.text.ta);
+	}
+	memset(&control->data, 0, sizeof(control->data));
+	control->type = type;
+	control->maxlength = UINT_MAX;
+	if (is_text_gadget(type) == false)
+		return;
+	if (control->value == NULL) {
+		control->value = strdup("");
+		control->length = 0;
+	}
+	if (control->initial_value == NULL)
+		control->initial_value = strdup("");
+	if (control->last_synced_value == NULL)
+		control->last_synced_value = strdup("");
 }
 
 static struct form_control *
@@ -540,20 +607,56 @@ invent_fake_gadget(dom_node *node)
 	return ctl;
 }
 
+/* documented in form_internal.h */
+void html_forms_add(html_content *content, dom_node *node)
+{
+	struct form *f;
+
+	for (f = content->forms; f != NULL; f = f->prev)
+		if (f->node == node)
+			return;
+	f = parse_form_element(content->encoding, node);
+	if (f != NULL) {
+		f->prev = content->forms;
+		content->forms = f;
+	}
+}
+
 /* documented in html_internal.h */
 struct form_control *
-html_forms_get_control_for_node(struct form *forms, dom_node *node)
+html_forms_get_control_for_node(html_content *content, dom_node *node)
 {
+	struct form *forms;
 	struct form *f;
 	struct form_control *ctl = NULL;
 	dom_exception err;
 	dom_string *ds_name = NULL;
+	dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+
+	forms = content->forms;
+	dom_html_element_get_tag_type(node, &tag);
 
 	/* Step one, see if we already have a control */
 	for (f = forms; f != NULL; f = f->prev) {
 		for (ctl = f->controls; ctl != NULL; ctl = ctl->next) {
-			if (ctl->node == node)
+			if (ctl->node == node) {
+				if (tag == DOM_HTML_ELEMENT_TYPE_INPUT)
+					update_gadget_type(ctl);
 				return ctl;
+			}
+		}
+	}
+
+	if (content->loose_controls == NULL)
+		content->loose_controls = calloc(1, sizeof(struct form));
+	if (content->loose_controls == NULL)
+		return NULL;
+	for (ctl = content->loose_controls->controls; ctl != NULL;
+			ctl = ctl->next) {
+		if (ctl->node == node) {
+			if (tag == DOM_HTML_ELEMENT_TYPE_INPUT)
+				update_gadget_type(ctl);
+			return ctl;
 		}
 	}
 
@@ -587,6 +690,11 @@ html_forms_get_control_for_node(struct form *forms, dom_node *node)
 
 	if (ds_name != NULL)
 		dom_string_unref(ds_name);
+
+	if (ctl != NULL && ctl->form == NULL) {
+		ctl->next = content->loose_controls->controls;
+		content->loose_controls->controls = ctl;
+	}
 
 	return ctl;
 }

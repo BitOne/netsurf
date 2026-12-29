@@ -22,6 +22,7 @@
  * Redrawing CONTENT_HTML borders implementation.
  */
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -31,12 +32,13 @@
 #include "netsurf/css.h"
 
 #include "html/box.h"
+#include "html/redraw_turn.h"
 #include "html/private.h"
 
 
-static plot_style_t plot_style_bdr = {
-	.stroke_type = PLOT_OP_TYPE_DASH,
-};
+/** 255 minus the opacity of the side that is drawn */
+static uint8_t side_clear;
+
 static plot_style_t plot_style_fillbdr = {
 	.fill_type = PLOT_OP_TYPE_SOLID,
 };
@@ -77,6 +79,78 @@ plot_clipped_rectangle(const struct redraw_context *ctx,
 
 
 /**
+ * Draw a border as a row of dashes or dots, one at each corner.
+ *
+ * \param side       index of border side (TOP, RIGHT, BOTTOM, LEFT)
+ * \param p          array of precomputed border vertices
+ * \param dotted     dots, not dashes
+ * \param thickness  border thickness
+ * \param clip       area to draw
+ * \param ctx        current redraw context
+ * \return NSERROR_OK if successful otherwise appropriate error code
+ */
+static nserror
+html_redraw_border_dashes(const int side,
+			  const int *p,
+			  bool dotted,
+			  int thickness,
+			  const struct rect *clip,
+			  const struct redraw_context *ctx)
+{
+	bool across = side == TOP || side == BOTTOM;
+	struct rect all = { p[0], p[1], p[0], p[1] }, r;
+	int i, length, dash, count, from, to, low, high;
+	nserror res = NSERROR_OK;
+
+	for (i = 1; i < 4; i++) {
+		all.x0 = min(all.x0, p[i * 2]);
+		all.y0 = min(all.y0, p[i * 2 + 1]);
+		all.x1 = max(all.x1, p[i * 2]);
+		all.y1 = max(all.y1, p[i * 2 + 1]);
+	}
+	length = across ? all.x1 - all.x0 : all.y1 - all.y0;
+	dash = dotted ? thickness : thickness > 2 ? 2 * thickness :
+			3 * thickness;
+	if (dash <= 0 || length <= 0)
+		return NSERROR_OK;
+	count = max(1, (length / dash + 1) / 2);
+	if (count == 1)
+		dash = length;
+	low = across ? clip->x0 - all.x0 : clip->y0 - all.y0;
+	high = across ? clip->x1 - all.x0 : clip->y1 - all.y0;
+
+	for (i = 0; i < count && res == NSERROR_OK; i++) {
+		from = count == 1 ? 0 : (int64_t) i * (length - dash) /
+				(count - 1);
+		to = from + dash;
+		if (to <= low || from >= high)
+			continue;
+		if (dotted && thickness > 2 && count > 1) {
+			int middle = from + thickness / 2;
+
+			res = ctx->plot->disc(ctx, &plot_style_fillbdr,
+					across ? all.x0 + middle :
+					(all.x0 + all.x1) / 2,
+					across ? (all.y0 + all.y1) / 2 :
+					all.y0 + middle, thickness / 2);
+			continue;
+		}
+		r = all;
+		if (across) {
+			r.x0 = all.x0 + from;
+			r.x1 = all.x0 + to;
+		} else {
+			r.y0 = all.y0 + from;
+			r.y1 = all.y0 + to;
+		}
+		res = plot_clipped_rectangle(ctx, &plot_style_fillbdr, clip,
+				&r);
+	}
+	return res;
+}
+
+
+/**
  * Draw one border.
  *
  * \param side index of border side (TOP, RIGHT, BOTTOM, LEFT)
@@ -110,25 +184,28 @@ html_redraw_border_plot(const int side,
 		return res;
 	}
 
-	plot_style_bdr.stroke_type = PLOT_OP_TYPE_DASH;
-	plot_style_bdr.stroke_colour = c;
-	plot_style_bdr.stroke_width = (thickness << PLOT_STYLE_RADIX);
 	plot_style_fillbdr.fill_colour = c;
+	plot_style_fillbdr.fill_clear = side_clear;
+	plot_style_fillbdr_dark.fill_clear = side_clear;
+	plot_style_fillbdr_light.fill_clear = side_clear;
+	plot_style_fillbdr_ddark.fill_clear = side_clear;
+	plot_style_fillbdr_dlight.fill_clear = side_clear;
 	plot_style_fillbdr_dark.fill_colour = darken_colour(c);
 	plot_style_fillbdr_light.fill_colour = lighten_colour(c);
 	plot_style_fillbdr_ddark.fill_colour = double_darken_colour(c);
 	plot_style_fillbdr_dlight.fill_colour = double_lighten_colour(c);
 
+	if ((style == CSS_BORDER_STYLE_DOTTED ||
+			style == CSS_BORDER_STYLE_DASHED) &&
+			rectangular == false && p[0] == p[6] && p[1] == p[7])
+		style = CSS_BORDER_STYLE_SOLID;
+
 	switch (style) {
 	case CSS_BORDER_STYLE_DOTTED:
-		plot_style_bdr.stroke_type = PLOT_OP_TYPE_DOT;
-		fallthrough;
 	case CSS_BORDER_STYLE_DASHED:
-		rect.x0 = (p[0] + p[2]) / 2;
-		rect.y0 = (p[1] + p[3]) / 2;
-		rect.x1 = (p[4] + p[6]) / 2;
-		rect.y1 = (p[5] + p[7]) / 2;
-		res = ctx->plot->line(ctx, &plot_style_bdr, &rect);
+		res = html_redraw_border_dashes(side, p,
+				style == CSS_BORDER_STYLE_DOTTED, thickness,
+				clip, ctx);
 		break;
 
 	case CSS_BORDER_STYLE_SOLID:
@@ -427,6 +504,15 @@ html_redraw_border_plot(const int side,
 }
 
 
+/* exported function documented in html/private.h */
+int html_scaled_border(const struct box *box, int side,
+		float scale)
+{
+	int width = lroundf(box->border[side].width * scale);
+
+	return width == 0 && box->border[side].width > 0 ? 1 : width;
+}
+
 /**
  * Draw borders for a box.
  *
@@ -467,10 +553,10 @@ html_redraw_borders(struct box *box,
 	y = y_parent + box->y;
 
 	if (scale != 1.0) {
-		top *= scale;
-		right *= scale;
-		bottom *= scale;
-		left *= scale;
+		top = html_scaled_border(box, TOP, scale);
+		right = html_scaled_border(box, RIGHT, scale);
+		bottom = html_scaled_border(box, BOTTOM, scale);
+		left = html_scaled_border(box, LEFT, scale);
 		x *= scale;
 		y *= scale;
 	}
@@ -529,12 +615,13 @@ html_redraw_borders(struct box *box,
 			}
 
 			col = nscss_color_to_ns(box->border[side].c);
+			side_clear = 255 - (box->border[side].c >> 24);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      html_scaled_border(box, side, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -570,12 +657,13 @@ html_redraw_borders(struct box *box,
 			}
 
 			col = nscss_color_to_ns(box->border[side].c);
+			side_clear = 255 - (box->border[side].c >> 24);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      html_scaled_border(box, side, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -618,12 +706,13 @@ html_redraw_borders(struct box *box,
 			}
 
 			col = nscss_color_to_ns(box->border[side].c);
+			side_clear = 255 - (box->border[side].c >> 24);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      html_scaled_border(box, side, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -666,12 +755,13 @@ html_redraw_borders(struct box *box,
 			}
 
 			col = nscss_color_to_ns(box->border[side].c);
+			side_clear = 255 - (box->border[side].c >> 24);
 
 			res = html_redraw_border_plot(side,
 						      z,
 						      col,
 						      box->border[side].style,
-						      box->border[side].width * scale,
+						      html_scaled_border(box, side, scale),
 						      square_end_1 && square_end_2,
 						      clip,
 						      ctx);
@@ -717,6 +807,7 @@ html_redraw_inline_borders(struct box *box,
 	int bottom = box->border[BOTTOM].width;
 	int left = box->border[LEFT].width;
 	colour col;
+	bool show[4] = { true, true, true, true };
 	int p[8]; /* Box border vertices */
 	int z[8]; /* Border vertices */
 	bool square_end_1;
@@ -724,11 +815,14 @@ html_redraw_inline_borders(struct box *box,
 	nserror res;
 
 	if (scale != 1.0) {
-		top *= scale;
-		right *= scale;
-		bottom *= scale;
-		left *= scale;
+		top = html_scaled_border(box, TOP, scale);
+		right = html_scaled_border(box, RIGHT, scale);
+		bottom = html_scaled_border(box, BOTTOM, scale);
+		left = html_scaled_border(box, LEFT, scale);
 	}
+
+	show[html_line_start(box->mode)] = first;
+	show[html_line_end(box->mode)] = last;
 
 	/* Calculate border vertices
 	 *
@@ -741,26 +835,27 @@ html_redraw_inline_borders(struct box *box,
 	 *    +----------------------D
 	 */
 	p[0] = b.x0;				p[1] = b.y0;		/* A */
-	p[2] = first ? b.x0 + left : b.x0;	p[3] = b.y0 + top;	/* B */
-	p[4] = last ? b.x1 - right : b.x1;	p[5] = b.y1 - bottom;	/* C */
+	p[2] = b.x0 + (show[LEFT] ? left : 0);	p[3] = b.y0 + (show[TOP] ? top : 0);	/* B */
+	p[4] = b.x1 - (show[RIGHT] ? right : 0);	p[5] = b.y1 - (show[BOTTOM] ? bottom : 0);	/* C */
 	p[6] = b.x1;				p[7] = b.y1;		/* D */
 
 	assert(box->style);
 
 	/* Left */
-	square_end_1 = (top == 0);
-	square_end_2 = (bottom == 0);
+	square_end_1 = (top == 0 || show[TOP] == false);
+	square_end_2 = (bottom == 0 || show[BOTTOM] == false);
 	if (left != 0 &&
-	    first &&
+	    show[LEFT] &&
 	    nscss_color_is_transparent(box->border[LEFT].c) == false) {
 		col = nscss_color_to_ns(box->border[LEFT].c);
+		side_clear = 255 - (box->border[LEFT].c >> 24);
 
 		z[0] = p[0];	z[1] = p[7];
 		z[2] = p[2];	z[3] = p[5];
 		z[4] = p[2];	z[5] = p[3];
 		z[6] = p[0];	z[7] = p[1];
 
-		if (nscss_color_is_transparent(box->border[TOP].c) == false &&
+		if (show[TOP] && nscss_color_is_transparent(box->border[TOP].c) == false &&
 		    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE) {
 			/* make border overhang top corner fully,
 			 * if top border is opaque
@@ -769,7 +864,7 @@ html_redraw_inline_borders(struct box *box,
 			square_end_1 = true;
 		}
 
-		if (nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
+		if (show[BOTTOM] && nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
 		    box->border[BOTTOM].style != CSS_BORDER_STYLE_DOUBLE) {
 			/* make border overhang bottom corner fully,
 			 * if bottom border is opaque
@@ -792,19 +887,20 @@ html_redraw_inline_borders(struct box *box,
 	}
 
 	/* Right */
-	square_end_1 = (top == 0);
-	square_end_2 = (bottom == 0);
+	square_end_1 = (top == 0 || show[TOP] == false);
+	square_end_2 = (bottom == 0 || show[BOTTOM] == false);
 	if (right != 0 &&
-	    last &&
+	    show[RIGHT] &&
 	    nscss_color_is_transparent(box->border[RIGHT].c) == false) {
 		col = nscss_color_to_ns(box->border[RIGHT].c);
+		side_clear = 255 - (box->border[RIGHT].c >> 24);
 
 		z[0] = p[6];	z[1] = p[1];
 		z[2] = p[4];	z[3] = p[3];
 		z[4] = p[4];	z[5] = p[5];
 		z[6] = p[6];	z[7] = p[7];
 
-		if (nscss_color_is_transparent(box->border[TOP].c) == false &&
+		if (show[TOP] && nscss_color_is_transparent(box->border[TOP].c) == false &&
 		    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE) {
 			/* make border overhang top corner fully,
 			 * if top border is opaque
@@ -813,7 +909,7 @@ html_redraw_inline_borders(struct box *box,
 			square_end_1 = true;
 		}
 
-		if (nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
+		if (show[BOTTOM] && nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
 		    box->border[BOTTOM].style != CSS_BORDER_STYLE_DOUBLE) {
 			/* make border overhang bottom corner fully,
 			 * if bottom border is opaque
@@ -838,16 +934,17 @@ html_redraw_inline_borders(struct box *box,
 	/* Top */
 	square_end_1 = (left == 0);
 	square_end_2 = (right == 0);
-	if (top != 0 &&
+	if (top != 0 && show[TOP] &&
 	    nscss_color_is_transparent(box->border[TOP].c) == false) {
 		col = nscss_color_to_ns(box->border[TOP].c);
+		side_clear = 255 - (box->border[TOP].c >> 24);
 
 		z[0] = p[2];	z[1] = p[3];
 		z[2] = p[0];	z[3] = p[1];
 		z[4] = p[6];	z[5] = p[1];
 		z[6] = p[4];	z[7] = p[3];
 
-		if (first &&
+		if (show[LEFT] &&
 		    box->border[TOP].style == CSS_BORDER_STYLE_SOLID &&
 		    box->border[TOP].c == box->border[LEFT].c) {
 			/* don't bother overlapping left corner if
@@ -857,7 +954,7 @@ html_redraw_inline_borders(struct box *box,
 			square_end_1 = true;
 		}
 
-		if (last &&
+		if (show[RIGHT] &&
 		    box->border[TOP].style == CSS_BORDER_STYLE_SOLID &&
 		    box->border[TOP].c == box->border[RIGHT].c) {
 			/* don't bother overlapping right corner if
@@ -883,16 +980,17 @@ html_redraw_inline_borders(struct box *box,
 	/* Bottom */
 	square_end_1 = (left == 0);
 	square_end_2 = (right == 0);
-	if (bottom != 0 &&
+	if (bottom != 0 && show[BOTTOM] &&
 	    nscss_color_is_transparent(box->border[BOTTOM].c) == false) {
 		col = nscss_color_to_ns(box->border[BOTTOM].c);
+		side_clear = 255 - (box->border[BOTTOM].c >> 24);
 
 		z[0] = p[4];	z[1] = p[5];
 		z[2] = p[6];	z[3] = p[7];
 		z[4] = p[0];	z[5] = p[7];
 		z[6] = p[2];	z[7] = p[5];
 
-		if (first &&
+		if (show[LEFT] &&
 		    box->border[BOTTOM].style == CSS_BORDER_STYLE_SOLID &&
 		    box->border[BOTTOM].c == box->border[LEFT].c) {
 			/* don't bother overlapping left corner if
@@ -902,7 +1000,7 @@ html_redraw_inline_borders(struct box *box,
 			square_end_1 = true;
 		}
 
-		if (last &&
+		if (show[RIGHT] &&
 		    box->border[BOTTOM].style == CSS_BORDER_STYLE_SOLID &&
 		    box->border[BOTTOM].c == box->border[RIGHT].c) {
 			/* don't bother overlapping right corner if

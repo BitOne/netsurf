@@ -147,6 +147,13 @@ table_border_is_more_eyecatching(const struct border *a,
 }
 
 
+/** Get the row group above a row group, or NULL. */
+static struct box *table_group_above(const struct box *group)
+{
+	return group->prev == NULL || (group->prev->is_caption) ?
+			NULL : group->prev;
+}
+
 /**
  * Process a table
  *
@@ -528,7 +535,7 @@ table_used_top_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cel
 			a_src = b_src;
 		}
 
-		if (group->prev == NULL) {
+		if (table_group_above(group) == NULL) {
 			/* Top border of table */
 			table_cell_top_process_table(unit_len_ctx,
 						     group->parent, &a, &a_src);
@@ -537,7 +544,7 @@ table_used_top_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cel
 			while (table_cell_top_process_group(unit_len_ctx,
 							    cell, group->prev,
 							    &a, &a_src) == false) {
-				if (group->prev->prev == NULL) {
+				if (table_group_above(group->prev) == NULL) {
 					/* Top border of table */
 					table_cell_top_process_table(unit_len_ctx,
 								     group->parent,
@@ -669,7 +676,7 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
 
 	/** \todo Can cells span row groups? */
 
-	if (row != NULL) {
+	if (row != NULL || cell->parent->parent->next != NULL) {
 		/* Cell is not at bottom edge of table -- no bottom border */
 		a.style = CSS_BORDER_STYLE_NONE;
 		a.width = 0;
@@ -719,182 +726,6 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
 	cell->border[BOTTOM].style = a.style;
 	cell->border[BOTTOM].c = a.c;
 	cell->border[BOTTOM].width = a.width;
-}
-
-
-/* exported interface documented in html/table.h */
-bool
-table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table)
-{
-	unsigned int i, j;
-	struct column *col;
-	struct box *row_group, *row, *cell;
-
-	if (table->col)
-		/* table->col already constructed, for example frameset table */
-		return true;
-
-	table->col = col = talloc_array(table, struct column, table->columns);
-	if (!col)
-		return false;
-
-	for (i = 0; i != table->columns; i++) {
-		col[i].type = COLUMN_WIDTH_UNKNOWN;
-		col[i].width = 0;
-		col[i].positioned = true;
-	}
-
-	/* 1st pass: cells with colspan 1 only */
-	for (row_group = table->children; row_group; row_group =row_group->next)
-		for (row = row_group->children; row; row = row->next)
-			for (cell = row->children; cell; cell = cell->next) {
-				enum css_width_e type;
-				css_fixed value = 0;
-				css_unit unit = CSS_UNIT_PX;
-
-				assert(cell->type == BOX_TABLE_CELL);
-				assert(cell->style);
-
-				if (cell->columns != 1)
-					continue;
-				i = cell->start_column;
-
-				if (css_computed_position(cell->style) !=
-				    CSS_POSITION_ABSOLUTE &&
-				    css_computed_position(cell->style) !=
-				    CSS_POSITION_FIXED) {
-					col[i].positioned = false;
-				}
-
-				type = css_computed_width(cell->style, &value, &unit);
-
-				/* fixed width takes priority over any other width type */
-				if (col[i].type != COLUMN_WIDTH_FIXED &&
-				    type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT) {
-					col[i].type = COLUMN_WIDTH_FIXED;
-					col[i].width = FIXTOINT(css_unit_len2device_px(
-							cell->style,
-							unit_len_ctx,
-							value, unit));
-					if (col[i].width < 0)
-						col[i].width = 0;
-					continue;
-				}
-
-				if (col[i].type != COLUMN_WIDTH_UNKNOWN)
-					continue;
-
-				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT) {
-					col[i].type = COLUMN_WIDTH_PERCENT;
-					col[i].width = FIXTOINT(value);
-					if (col[i].width < 0)
-						col[i].width = 0;
-				} else if (type == CSS_WIDTH_AUTO) {
-					col[i].type = COLUMN_WIDTH_AUTO;
-				}
-			}
-
-	/* 2nd pass: cells which span multiple columns */
-	for (row_group = table->children; row_group; row_group =row_group->next)
-		for (row = row_group->children; row; row = row->next)
-			for (cell = row->children; cell; cell = cell->next) {
-				unsigned int fixed_columns = 0,
-					percent_columns = 0,
-					auto_columns = 0,
-					unknown_columns = 0;
-				int fixed_width = 0, percent_width = 0;
-				enum css_width_e type;
-				css_fixed value = 0;
-				css_unit unit = CSS_UNIT_PX;
-
-				if (cell->columns == 1)
-					continue;
-				i = cell->start_column;
-
-				for (j = i; j < i + cell->columns; j++) {
-					col[j].positioned = false;
-				}
-
-				/* count column types in spanned cells */
-				for (j = 0; j != cell->columns; j++) {
-					if (col[i + j].type == COLUMN_WIDTH_FIXED) {
-						fixed_width += col[i + j].width;
-						fixed_columns++;
-					} else if (col[i + j].type == COLUMN_WIDTH_PERCENT) {
-						percent_width += col[i + j].width;
-						percent_columns++;
-					} else if (col[i + j].type == COLUMN_WIDTH_AUTO) {
-						auto_columns++;
-					} else {
-						unknown_columns++;
-					}
-				}
-
-				if (!unknown_columns)
-					continue;
-
-				type = css_computed_width(cell->style, &value, &unit);
-
-				/* if cell is fixed width, and all spanned columns are fixed
-				 * or unknown width, split extra width among unknown columns */
-				if (type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT &&
-				    fixed_columns + unknown_columns ==
-				    cell->columns) {
-					int width = (FIXTOFLT(css_unit_len2device_px(
-							cell->style,
-							unit_len_ctx,
-							value, unit)) -
-						fixed_width) / unknown_columns;
-					if (width < 0)
-						width = 0;
-					for (j = 0; j != cell->columns; j++) {
-						if (col[i + j].type == COLUMN_WIDTH_UNKNOWN) {
-							col[i + j].type = COLUMN_WIDTH_FIXED;
-							col[i + j].width = width;
-						}
-					}
-				}
-
-				/* as above for percentage width */
-				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT &&
-				    percent_columns + unknown_columns ==
-				    cell->columns) {
-					int width = (FIXTOFLT(value) -
-						     percent_width) / unknown_columns;
-					if (width < 0)
-						width = 0;
-					for (j = 0; j != cell->columns; j++) {
-						if (col[i + j].type == COLUMN_WIDTH_UNKNOWN) {
-							col[i + j].type = COLUMN_WIDTH_PERCENT;
-							col[i + j].width = width;
-						}
-					}
-				}
-			}
-
-	/* use AUTO if no width type was specified */
-	for (i = 0; i != table->columns; i++) {
-		if (col[i].type == COLUMN_WIDTH_UNKNOWN)
-			col[i].type = COLUMN_WIDTH_AUTO;
-	}
-
-#ifdef TABLE_DEBUG
-	for (i = 0; i != table->columns; i++)
-		NSLOG(netsurf, INFO,
-		      "table %p, column %u: type %s, width %i",
-		      table,
-		      i,
-		      ((const char *[]){
-					"UNKNOWN",
-					"FIXED",
-					"AUTO",
-					"PERCENT",
-					"RELATIVE",
-				      })[col[i].type],
-		      col[i].width);
-#endif
-
-	return true;
 }
 
 

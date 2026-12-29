@@ -18,6 +18,8 @@
 
 #include <string.h>
 #include <strings.h>
+#include <stdlib.h>
+#include <dom/core/script.h>
 
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
@@ -25,6 +27,7 @@
 #include "utils/nsurl.h"
 #include "utils/utils.h"
 
+#include "html/generated.h"
 #include "css/hints.h"
 #include "css/select.h"
 
@@ -576,7 +579,7 @@ static bool parse_font_size(const char *size, uint8_t *val,
  * Hint context management                                                    *
  ******************************************************************************/
 
-#define MAX_HINTS_PER_ELEMENT 32
+#define MAX_HINTS_PER_ELEMENT 48
 
 struct css_hint_ctx {
 	struct css_hint *hints;
@@ -858,6 +861,41 @@ static void css_hint_text_align_normal(
 			css_hint_advance(&hint);
 		}
 		dom_string_unref(align);
+	}
+}
+
+/** Make hints for the attributes that all elements have. */
+static void css_hint_global(
+		nscss_select_ctx *ctx,
+		dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	dom_string *dir = NULL;
+	bool hidden = false;
+
+	if (dom_element_get_attribute(node, corestring_dom_dir, &dir) ==
+			DOM_NO_ERR && dir != NULL) {
+		if (dom_string_caseless_lwc_isequal(dir,
+				corestring_lwc_rtl)) {
+			hint->prop = CSS_PROP_DIRECTION;
+			hint->status = CSS_DIRECTION_RTL;
+			css_hint_advance(&hint);
+		} else if (dom_string_caseless_lwc_isequal(dir,
+				corestring_lwc_ltr)) {
+			hint->prop = CSS_PROP_DIRECTION;
+			hint->status = CSS_DIRECTION_LTR;
+			css_hint_advance(&hint);
+		}
+		dom_string_unref(dir);
+	}
+
+	if (dom_element_has_attribute(node, corestring_dom_hidden, &hidden) !=
+			DOM_NO_ERR)
+		return;
+	if (hidden) {
+		hint->prop = CSS_PROP_DISPLAY;
+		hint->status = CSS_DISPLAY_NONE;
+		css_hint_advance(&hint);
 	}
 }
 
@@ -1209,7 +1247,7 @@ static void css_hint_height_width_textarea(
 				&hint->data.length.value,
 				&hint->data.length.unit)) {
 			hint->prop = CSS_PROP_HEIGHT;
-			hint->data.length.unit = CSS_UNIT_EM;
+			hint->data.length.unit = CSS_UNIT_LH;
 			hint->status = CSS_HEIGHT_SET;
 			css_hint_advance(&hint);
 		}
@@ -1225,73 +1263,11 @@ static void css_hint_height_width_textarea(
 				&hint->data.length.value,
 				&hint->data.length.unit)) {
 			hint->prop = CSS_PROP_WIDTH;
-			hint->data.length.unit = CSS_UNIT_EX;
+			hint->data.length.unit = CSS_UNIT_CH;
 			hint->status = CSS_WIDTH_SET;
 			css_hint_advance(&hint);
 		}
 		dom_string_unref(attr);
-	}
-}
-
-static void css_hint_height_width_canvas(
-		nscss_select_ctx *ctx,
-		dom_node *node)
-{
-	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
-	dom_string *attr = NULL;
-	dom_exception err;
-	bool set_dim = false;
-
-	err = dom_element_get_attribute(node,
-			corestring_dom_height, &attr);
-
-	if (err == DOM_NO_ERR && attr != NULL) {
-		if (parse_dimension(
-				(const char *)dom_string_data(attr), true,
-				&hint->data.length.value,
-				&hint->data.length.unit)) {
-			hint->prop = CSS_PROP_HEIGHT;
-			hint->data.length.unit = CSS_UNIT_PX;
-			hint->status = CSS_HEIGHT_SET;
-			css_hint_advance(&hint);
-			set_dim = true;
-		}
-		dom_string_unref(attr);
-	}
-	if (set_dim == false) {
-		/* canvas defaults to 150px tall */
-		hint->prop = CSS_PROP_HEIGHT;
-		hint->data.length.unit = CSS_UNIT_PX;
-		hint->data.length.value = INTTOFIX(150);
-		hint->status = CSS_HEIGHT_SET;
-		css_hint_advance(&hint);
-	} else {
-		set_dim = false;
-	}
-
-	err = dom_element_get_attribute(node,
-			corestring_dom_width, &attr);
-
-	if (err == DOM_NO_ERR && attr != NULL) {
-		if (parse_dimension(
-				(const char *)dom_string_data(attr), true,
-				&hint->data.length.value,
-				&hint->data.length.unit)) {
-			hint->prop = CSS_PROP_WIDTH;
-			hint->data.length.unit = CSS_UNIT_PX;
-			hint->status = CSS_WIDTH_SET;
-			css_hint_advance(&hint);
-			set_dim = true;
-		}
-		dom_string_unref(attr);
-	}
-	if (set_dim == false) {
-		/* canvas defaults to 300px wide */
-		hint->prop = CSS_PROP_WIDTH;
-		hint->data.length.unit = CSS_UNIT_PX;
-		hint->data.length.value = INTTOFIX(300);
-		hint->status = CSS_WIDTH_SET;
-		css_hint_advance(&hint);
 	}
 }
 
@@ -1573,8 +1549,8 @@ static void css_hint_white_space_nowrap(
 
 	err = dom_element_has_attribute(node, corestring_dom_nowrap, &nowrap);
 	if (err == DOM_NO_ERR && nowrap == true) {
-		hint->prop = CSS_PROP_WHITE_SPACE;
-		hint->status = CSS_WHITE_SPACE_NOWRAP;
+		hint->prop = CSS_PROP_TEXT_WRAP_MODE;
+		hint->status = CSS_TEXT_WRAP_MODE_NOWRAP;
 		css_hint_advance(&hint);
 	}
 }
@@ -1625,6 +1601,297 @@ static void css_hint_list(
 
 
 /* Exported function, documented in css/hints.h */
+/**
+ * Copy a value and add the unit to numbers without one, which attributes of
+ * SVG may have.
+ *
+ * \param value  the value
+ * \param out    gets the copy
+ * \param size   size of out
+ * \return false if there is not enough room
+ */
+static bool add_pixels(const char *value, char *out, size_t size)
+{
+	size_t length, n = 0;
+	char *end;
+
+	while (*value != '\0') {
+		length = strcspn(value, " \t\r\n,");
+		if (n + length + 4 > size)
+			return false;
+		memcpy(out + n, value, length);
+		n += length;
+		if (length > 0) {
+			strtod(value, &end);
+			if (end == value + length) {
+				memcpy(out + n, "px", 2);
+				n += 2;
+			}
+		}
+		value += length;
+		if (*value != '\0') {
+			out[n++] = ' ';
+			value++;
+		}
+	}
+	out[n] = '\0';
+	return true;
+}
+
+/** Read a length of SVG, which may have no unit. */
+static bool svg_length(const char *value, css_fixed *length, css_unit *unit)
+{
+	static const struct {
+		char name[4];
+		css_unit unit;
+	} units[] = {
+		{ "", CSS_UNIT_PX }, { "px", CSS_UNIT_PX }, { "%", CSS_UNIT_PCT },
+		{ "em", CSS_UNIT_EM }, { "rem", CSS_UNIT_REM },
+		{ "ex", CSS_UNIT_EX }, { "pt", CSS_UNIT_PT },
+		{ "pc", CSS_UNIT_PC }, { "in", CSS_UNIT_IN },
+		{ "cm", CSS_UNIT_CM }, { "mm", CSS_UNIT_MM },
+		{ "vw", CSS_UNIT_VW }, { "vh", CSS_UNIT_VH }
+	};
+	char *end;
+	double number = strtod(value, &end);
+	size_t i;
+
+	if (end == value || (number >= 0 && number < 1e6) == false)
+		return false;
+	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+		if (strcasecmp(end, units[i].name) == 0) {
+			*length = FLTTOFIX(number);
+			*unit = units[i].unit;
+			return true;
+		}
+	}
+	return false;
+}
+
+/** Set the hint for an attribute of an SVG element that HTML knows too. */
+static bool css_hint_svg_common(struct css_hint *hint, const char *name,
+		const char *value)
+{
+	char *text = NULL, *end, plain[100];
+	double number;
+
+	if (strcmp(name, "color") == 0 && nscss_parse_colour(value,
+			&hint->data.color)) {
+		hint->prop = CSS_PROP_COLOR;
+		hint->status = CSS_COLOR_COLOR;
+	} else if (strcmp(name, "opacity") == 0) {
+		number = strtod(value, &end);
+		if (end == value || (number >= 0 && number <= 1) == false)
+			return false;
+		hint->data.fixed = FLTTOFIX(number);
+		hint->prop = CSS_PROP_OPACITY;
+		hint->status = CSS_OPACITY_SET;
+	} else if (strcmp(name, "display") == 0 &&
+			strcmp(value, "none") == 0) {
+		hint->prop = CSS_PROP_DISPLAY;
+		hint->status = CSS_DISPLAY_NONE;
+	} else if (strcmp(name, "visibility") == 0) {
+		hint->prop = CSS_PROP_VISIBILITY;
+		hint->status = strcmp(value, "visible") == 0 ?
+				CSS_VISIBILITY_VISIBLE :
+				strcmp(value, "hidden") == 0 ?
+				CSS_VISIBILITY_HIDDEN :
+				CSS_VISIBILITY_COLLAPSE;
+	} else if (strcmp(name, "font-size") == 0 && svg_length(value,
+			&hint->data.length.value, &hint->data.length.unit)) {
+		hint->prop = CSS_PROP_FONT_SIZE;
+		hint->status = CSS_FONT_SIZE_DIMENSION;
+	} else if (strcmp(name, "font-weight") == 0 &&
+			(strcmp(value, "bold") == 0 || atoi(value) >= 1)) {
+		hint->prop = CSS_PROP_FONT_WEIGHT;
+		hint->status = CSS_FONT_WEIGHT_SET;
+		hint->data.fixed = INTTOFIX(value[0] == 'b' ? 700 :
+				min(atoi(value), 1000));
+	} else if (strcmp(name, "transform-origin") == 0 &&
+			add_pixels(value, plain, sizeof(plain)) &&
+			css_check_value(name, plain, &text) == 1) {
+		hint->prop = CSS_PROP_TRANSFORM_ORIGIN;
+		hint->status = CSS_VALUE_TEXT_SET;
+		if (lwc_intern_string(text, strlen(text), &hint->data.string)
+				!= lwc_error_ok)
+			hint->prop = 0;
+		free(text);
+		return hint->prop != 0;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Make a hint of the size of an svg element, if it is not in pixels.
+ *
+ * A size in pixels is the natural size of the picture of the element.
+ */
+static bool css_hint_svg_size(struct css_hint *hint, const char *name,
+		const char *value)
+{
+	if (strcmp(name, "width") == 0) {
+		hint->prop = CSS_PROP_WIDTH;
+		hint->status = CSS_WIDTH_SET;
+	} else if (strcmp(name, "height") == 0) {
+		hint->prop = CSS_PROP_HEIGHT;
+		hint->status = CSS_HEIGHT_SET;
+	} else {
+		return false;
+	}
+	return svg_length(value, &hint->data.length.value,
+			&hint->data.length.unit) &&
+			hint->data.length.unit != CSS_UNIT_PX;
+}
+
+/** Add the hints of the attributes of an SVG element. */
+static void css_hint_svg(dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	dom_namednodemap *map = NULL;
+	dom_string *name, *value, *element = dom_script_name(node);
+	bool sized = element != NULL && strcmp(dom_string_data(element),
+			"svg") == 0;
+	uint32_t i, count = 0;
+	dom_attr *a;
+
+	if (dom_node_get_attributes(node, &map) != DOM_NO_ERR || map == NULL)
+		return;
+	dom_namednodemap_get_length(map, &count);
+	for (i = 0; i < count; i++) {
+		a = NULL;
+		name = value = NULL;
+		dom_namednodemap_item(map, i, (void *)&a);
+		if (a == NULL)
+			continue;
+		dom_attr_get_name(a, &name);
+		if (name != NULL && dom_string_byte_length(name) > 3)
+			dom_attr_get_value(a, &value);
+		if (value != NULL && hint_ctx.len <
+				MAX_HINTS_PER_ELEMENT - 1 &&
+				((sized && css_hint_svg_size(hint,
+				dom_string_data(name),
+				dom_string_data(value))) ||
+				css_hint_svg_common(hint,
+				dom_string_data(name),
+				dom_string_data(value)) ||
+				css_hint_set_svg(hint, dom_string_data(name),
+				dom_string_byte_length(name),
+				dom_string_data(value),
+				dom_string_byte_length(value))))
+			css_hint_advance(&hint);
+		if (name != NULL)
+			dom_string_unref(name);
+		if (value != NULL)
+			dom_string_unref(value);
+		dom_node_unref(a);
+	}
+	dom_namednodemap_unref(map);
+}
+
+/** Make a hint of the language of an element. */
+static void css_hint_language(dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	static dom_string *names[2];
+	dom_string *value = NULL;
+	const char *text;
+	size_t length;
+
+	if (names[0] == NULL && (dom_string_create((const uint8_t *)
+			"xml:lang", 8, &names[1]) != DOM_NO_ERR ||
+			dom_string_create((const uint8_t *) "lang", 4,
+			&names[0]) != DOM_NO_ERR))
+		return;
+	if ((dom_element_get_attribute(node, names[0], &value) !=
+			DOM_NO_ERR || value == NULL) &&
+			(dom_element_get_attribute(node, names[1], &value) !=
+			DOM_NO_ERR || value == NULL))
+		return;
+	text = dom_string_data(value);
+	length = dom_string_byte_length(value);
+	hint->prop = CSS_PROP_CONTENT_LANGUAGE;
+	hint->status = CSS_VALUE_TEXT_SET;
+	hint->data.string = NULL;
+	if (length > 0 && length < 40 && (strncasecmp(text, "en", 2) != 0 ||
+			(length > 2 && text[2] != '-')) && lwc_intern_string(
+			text, length, &hint->data.string) != lwc_error_ok)
+		hint->data.string = NULL;
+	css_hint_advance(&hint);
+	dom_string_unref(value);
+}
+
+/** Whether an element is a video. */
+static bool is_video(dom_node *node)
+{
+	dom_string *name = NULL;
+	bool found;
+
+	dom_element_get_tag_name(node, &name);
+	if (name == NULL)
+		return false;
+	found = strcasecmp(dom_string_data(name), "video") == 0;
+	dom_string_unref(name);
+	return found;
+}
+
+/** Tell if an attribute says that a side has no length. */
+static bool is_zero(dom_node *n, dom_string *name)
+{
+	dom_string *s = NULL;
+	const char *text;
+	char *end;
+	bool zero;
+
+	dom_element_get_attribute(n, name, &s);
+	if (s == NULL)
+		return false;
+	text = dom_string_data(s);
+	zero = strtod(text, &end) == 0 && end != text;
+	dom_string_unref(s);
+	return zero;
+}
+
+/** Take a width or height of 0 from an svg element. */
+static void css_hint_no_size(dom_node *node)
+{
+	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+	dom_string *name = NULL;
+	bool svg;
+
+	dom_node_get_node_name(node, &name);
+	svg = name != NULL && strcasecmp(dom_string_data(name), "svg") == 0;
+	if (name != NULL)
+		dom_string_unref(name);
+	if (svg == false)
+		return;
+	if (is_zero(node, corestring_dom_width)) {
+		hint->data.length.value = 0;
+		hint->data.length.unit = CSS_UNIT_PX;
+		hint->prop = CSS_PROP_WIDTH;
+		hint->status = CSS_WIDTH_SET;
+		css_hint_advance(&hint);
+	}
+	if (is_zero(node, corestring_dom_height)) {
+		hint->data.length.value = 0;
+		hint->data.length.unit = CSS_UNIT_PX;
+		hint->prop = CSS_PROP_HEIGHT;
+		hint->status = CSS_HEIGHT_SET;
+		css_hint_advance(&hint);
+	}
+}
+
+/** Whether a node is in the namespace of SVG. */
+static bool is_svg(dom_node *node)
+{
+	dom_string *space = dom_script_namespace(node);
+
+	return space != NULL && dom_string_byte_length(space) == 26 &&
+			strcmp(dom_string_data(space),
+			"http://www.w3.org/2000/svg") == 0;
+}
+
 css_error node_presentational_hint(void *pw, void *node,
 		uint32_t *nhints, css_hint **hints)
 {
@@ -1638,6 +1905,14 @@ css_error node_presentational_hint(void *pw, void *node,
 	}
 
 	css_hint_clean();
+	css_hint_language(node);
+
+	if (is_svg(node)) {
+		css_hint_svg(node);
+		css_hint_no_size(node);
+		css_hint_get_hints(hints, nhints);
+		return CSS_OK;
+	}
 
 	exc = dom_html_element_get_tag_type(node, &tag_type);
 	if (exc != DOM_NO_ERR) {
@@ -1719,12 +1994,15 @@ css_error node_presentational_hint(void *pw, void *node,
 		css_hint_body_color(pw, node);
 		break;
 	case DOM_HTML_ELEMENT_TYPE_CANVAS:
-		css_hint_height_width_canvas(pw, node);
 		break;
 	case DOM_HTML_ELEMENT_TYPE_OL:
 		css_hint_list(pw, node);
 		break;
 	default:
+		if (is_video(node)) {
+			css_hint_height(pw, node);
+			css_hint_width(pw, node);
+		}
 		break;
 	}
 
@@ -1732,6 +2010,9 @@ css_error node_presentational_hint(void *pw, void *node,
 		css_hint_color(pw, node);
 		css_hint_bg_color(pw, node);
 		css_hint_bg_image(pw, node);
+		css_hint_global(pw, node);
+	} else if (html_node_is_html(node)) {
+		css_hint_global(pw, node);
 	}
 
 #ifdef LOG_STATS

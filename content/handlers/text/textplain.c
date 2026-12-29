@@ -857,7 +857,7 @@ text_draw(const char *utf8_text,
 
 	/* Need scaled text size to pass to plotters */
 	plot_fstyle = textplain_style;
-	plot_fstyle.size *= scale;
+	plot_font_style_scale(&plot_fstyle, scale);
 
 	/* is this box part of a selection? */
 	if (ctx->interactive == true) {

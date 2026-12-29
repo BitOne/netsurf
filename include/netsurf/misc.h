@@ -124,6 +124,16 @@ struct gui_misc_table {
 	 * \return NSERROR_OK on success
 	 */
 	nserror (*present_cookies)(const char *search_term);
+
+	/**
+	 * Run the scheduled callbacks whose time has come.
+	 *
+	 * This is used when a script needs the result of such work before it
+	 * can go on. May be NULL.
+	 *
+	 * \return time in ms until the next callback, or -1 when there is none
+	 */
+	int (*run_scheduled)(void);
 };
 
 #endif

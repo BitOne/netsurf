@@ -270,6 +270,31 @@ const char* browser_window_get_title(struct browser_window *bw);
  */
 struct history * browser_window_get_history(struct browser_window *bw);
 
+/** Whether a part of the page does not move when the page scrolls. */
+bool browser_window_has_fixed(struct browser_window *bw);
+
+/** Find out in which directions a page does not let the user scroll it. */
+void browser_window_is_still(struct browser_window *bw, bool *x, bool *y);
+
+/**
+ * Get the scroll position of a browser window or frame.
+ *
+ * \param bw  The browser window, may be NULL
+ * \param x   Set to the horizontal position in pixels
+ * \param y   Set to the vertical position in pixels
+ */
+void browser_window_scroll_position(struct browser_window *bw, int *x, int *y);
+
+/**
+ * Set the scroll position of a browser window or frame.
+ *
+ * \param bw    The browser window
+ * \param rect  The rectangle to show
+ * \return NSERROR_OK on success or appropriate error code
+ */
+nserror browser_window_set_scroll(struct browser_window *bw,
+		const struct rect *rect);
+
 /**
  * Get a browser window's content extents.
  *
@@ -324,6 +349,22 @@ void browser_window_stop(struct browser_window *bw);
  */
 nserror browser_window_reload(struct browser_window *bw, bool all);
 
+/**
+ * Load the page of a window again, also when it is still being loaded.
+ *
+ * \param bw The browser window
+ */
+nserror browser_window_load_again(struct browser_window *bw);
+
+/**
+ * Load the page again after the option mobile_sites has changed. When it is off
+ * now and the page is at an address for phones, open the one for computers.
+ *
+ * \param bw  browser window
+ * \return NSERROR_OK or an error
+ */
+nserror browser_window_mobile_changed(struct browser_window *bw);
+
 
 /**
  * Close and destroy a browser window.
@@ -369,6 +410,14 @@ nserror browser_window_set_scale(struct browser_window *bw, float scale, bool ab
  * \return The scale of the window.
  */
 float browser_window_get_scale(struct browser_window *bw);
+
+/**
+ * Get the steps in which a scaled window can scroll.
+ *
+ * \param bw  the browser window
+ * \return pixels on the screen that are a whole number of pixels of the page
+ */
+int browser_window_get_step(struct browser_window *bw);
 
 
 /**

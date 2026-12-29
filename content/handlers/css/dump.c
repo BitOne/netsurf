@@ -17,12 +17,63 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <libcss/libcss.h>
 
 #include "netsurf/inttypes.h"
 
 #include "css/dump.h"
 #include "css/utils.h"
+
+/** Tell if a name of a font needs no quotes. */
+static bool is_plain_name(const char *s)
+{
+	static const char *const words[] = { "serif", "sans-serif", "cursive",
+		"fantasy", "monospace", "inherit", "initial", "unset",
+		"revert", "default" };
+	size_t i;
+
+	for (i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+		if (strcasecmp(s, words[i]) == 0)
+			return false;
+	if (*s == '-')
+		s++;
+	if (*s == '\0' || *s == '-' || (*s >= '0' && *s <= '9'))
+		return false;
+	for (; *s != '\0'; s++)
+		if ((*s & 0x80) == 0 && *s != '-' && *s != '_' &&
+				(*s < '0' || *s > '9') &&
+				((*s | 32) < 'a' || (*s | 32) > 'z'))
+			return false;
+	return true;
+}
+
+/* exported function documented in css/dump.h */
+void nscss_dump_families(FILE *stream, uint8_t kind, lwc_string **names)
+{
+	static const char *const generic[] = {
+		[CSS_FONT_FAMILY_SERIF] = "serif",
+		[CSS_FONT_FAMILY_SANS_SERIF] = "sans-serif",
+		[CSS_FONT_FAMILY_CURSIVE] = "cursive",
+		[CSS_FONT_FAMILY_FANTASY] = "fantasy",
+		[CSS_FONT_FAMILY_MONOSPACE] = "monospace"
+	};
+	const char *before = "", *name;
+	bool quoted;
+
+	for (; names != NULL && *names != NULL; names++) {
+		name = lwc_string_data(*names);
+		quoted = *name != ' ' && is_plain_name(name) == false;
+		fprintf(stream, quoted ? "%s\"%s\"" : "%s%s", before,
+				*name == ' ' ? name + 1 : name);
+		before = ", ";
+	}
+	if (kind < sizeof(generic) / sizeof(generic[0]) &&
+			generic[kind] != NULL)
+		fprintf(stream, "%s%s", before, generic[kind]);
+}
 
 /**
  * Dump a fixed point value to the stream in a textual form.
@@ -55,6 +106,36 @@ static void dump_css_number(FILE *stream, css_fixed val)
 		dump_css_fixed(stream, val);
 }
 
+/** What the lengths in the style that is written depend on. */
+static const css_unit_ctx *dump_ctx;
+
+/** The style that is written. */
+static const css_computed_style *dumped_style;
+
+/** Tell if a unit depends on the font or on the window. */
+static bool is_relative(css_unit unit)
+{
+	switch (unit) {
+	case CSS_UNIT_PX:
+	case CSS_UNIT_IN:
+	case CSS_UNIT_CM:
+	case CSS_UNIT_MM:
+	case CSS_UNIT_Q:
+	case CSS_UNIT_PT:
+	case CSS_UNIT_PC:
+	case CSS_UNIT_PCT:
+	case CSS_UNIT_DEG:
+	case CSS_UNIT_GRAD:
+	case CSS_UNIT_RAD:
+	case CSS_UNIT_MS:
+	case CSS_UNIT_S:
+	case CSS_UNIT_HZ:
+		return false;
+	default:
+		return true;
+	}
+}
+
 /**
  * Dump a dimension to the stream in a textual form.
  *
@@ -64,6 +145,18 @@ static void dump_css_number(FILE *stream, css_fixed val)
  */
 static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit)
 {
+	if (unit == CSS_UNIT_CALC) {
+		char text[512];
+
+		css_unit_calc_text(dumped_style, dump_ctx, val, text,
+				sizeof(text));
+		fprintf(stream, "%s", text);
+		return;
+	}
+	if (is_relative(unit) && dump_ctx->font_size_default != 0) {
+		val = css_unit_len2css_px(dumped_style, dump_ctx, val, unit);
+		unit = CSS_UNIT_PX;
+	}
 	dump_css_number(stream, val);
 
 	switch (unit) {
@@ -112,8 +205,23 @@ static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit)
 	case CSS_UNIT_HZ:
 		fprintf(stream, "Hz");
 		break;
-	case CSS_UNIT_KHZ:
-		fprintf(stream, "kHz");
+	case CSS_UNIT_RLH:
+		fprintf(stream, "rlh");
+		break;
+	case CSS_UNIT_CAP:
+		fprintf(stream, "cap");
+		break;
+	case CSS_UNIT_IC:
+		fprintf(stream, "ic");
+		break;
+	case CSS_UNIT_REX:
+		fprintf(stream, "rex");
+		break;
+	case CSS_UNIT_RCH:
+		fprintf(stream, "rch");
+		break;
+	case CSS_UNIT_RCAP:
+		fprintf(stream, "rcap");
 		break;
 	case CSS_UNIT_CH:
 		fprintf(stream, "ch");
@@ -146,13 +254,88 @@ static void dump_css_unit(FILE *stream, css_fixed val, css_unit unit)
 		fprintf(stream, "q");
 		break;
 	case CSS_UNIT_CALC:
-		fprintf(stream, "calc()");
 		break;
 	}
 }
 
+/** Write a width, a height or one of their limits. */
+static void dump_size(FILE *stream, const char *name, uint8_t type,
+		const char *none, css_fixed length, css_unit unit)
+{
+	static const char * const words[] = { "min-content", "max-content",
+			"fit-content", "stretch" };
+
+	if (type == CSS_WIDTH_INHERIT || type > CSS_WIDTH_STRETCH)
+		return;
+	fprintf(stream, "%s: ", name);
+	if (type == CSS_WIDTH_SET)
+		dump_css_unit(stream, length, unit);
+	else
+		fprintf(stream, "%s", type == CSS_WIDTH_AUTO ? none :
+				words[type - CSS_WIDTH_MIN_CONTENT]);
+	fprintf(stream, " ");
+}
+
 /* exported interface documented in content/handlers/css/dump.h */
-void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
+void nscss_dump_list(FILE *stream, const char *s, size_t length)
+{
+	const char *end = s + length, *at;
+	char *after;
+
+	while ((at = memmem(s, end - s, "calc#", 5)) != NULL) {
+		fprintf(stream, "%.*s", (int) (at - s), s);
+		dump_css_unit(stream, strtol(at + 5, &after, 10),
+				CSS_UNIT_CALC);
+		s = after;
+	}
+	fprintf(stream, "%.*s ", (int) (end - s), s);
+}
+
+/**
+ * Dump the properties that libcss keeps as text. A list comes after the
+ * simple property of the same name, so the reader takes the list.
+ */
+static void dump_texts(FILE *stream, const css_computed_style *style)
+{
+	static const struct {
+		const char *name;
+		uint8_t (*get)(const css_computed_style *style,
+				lwc_string **text);
+	} texts[] = {
+		{ "background-image", css_computed_background_images },
+		{ "background-position", css_computed_background_positions },
+		{ "background-repeat", css_computed_background_repeats },
+		{ "background-attachment", css_computed_background_attachment },
+		{ "background-size", css_computed_background_size },
+		{ "background-origin", css_computed_background_origin },
+		{ "background-clip", css_computed_background_clip },
+		{ "border-top-left-radius",
+			css_computed_border_top_left_radius },
+		{ "border-top-right-radius",
+			css_computed_border_top_right_radius },
+		{ "border-bottom-right-radius",
+			css_computed_border_bottom_right_radius },
+		{ "border-bottom-left-radius",
+			css_computed_border_bottom_left_radius },
+		{ "box-shadow", css_computed_box_shadow },
+	};
+	lwc_string *text;
+	size_t i;
+
+	for (i = 0; i < sizeof(texts) / sizeof(*texts); i++) {
+		text = NULL;
+		texts[i].get(style, &text);
+		if (text != NULL) {
+			fprintf(stream, "%s: ", texts[i].name);
+			nscss_dump_list(stream, lwc_string_data(text),
+					lwc_string_length(text));
+		}
+	}
+}
+
+/* exported interface documented in content/handlers/css/dump.h */
+void nscss_dump_computed_style(FILE *stream, const css_computed_style *style,
+		const css_unit_ctx *unit_ctx)
 {
 	uint8_t val;
 	css_color color = 0;
@@ -162,25 +345,12 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	css_computed_clip_rect rect = { 0, 0, 0, 0, CSS_UNIT_PX, CSS_UNIT_PX,
 					CSS_UNIT_PX, CSS_UNIT_PX, true, true,
 					true, true };
-	const css_computed_content_item *content = NULL;
-	const css_computed_counter *counter = NULL;
 	lwc_string **string_list = NULL;
 	int32_t zindex = 0;
 
+	dump_ctx = unit_ctx;
+	dumped_style = style;
 	fprintf(stream, "{ ");
-
-	/* background-attachment */
-	val = css_computed_background_attachment(style);
-	switch (val) {
-	case CSS_BACKGROUND_ATTACHMENT_FIXED:
-		fprintf(stream, "background-attachment: fixed ");
-		break;
-	case CSS_BACKGROUND_ATTACHMENT_SCROLL:
-		fprintf(stream, "background-attachment: scroll ");
-		break;
-	default:
-		break;
-	}
 
 	/* background-color */
 	val = css_computed_background_color(style, &color);
@@ -529,7 +699,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	}
 
 	/* bottom */
-	val = css_computed_bottom(style, &len1, &unit1);
+	val = css_computed_inset(style, 2, &len1, &unit1);
 	switch (val) {
 	case CSS_BOTTOM_AUTO:
 		fprintf(stream, "bottom: auto ");
@@ -547,10 +717,10 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_caption_side(style);
 	switch (val) {
 	case CSS_CAPTION_SIDE_TOP:
-		fprintf(stream, "caption_side: top ");
+		fprintf(stream, "caption-side: top ");
 		break;
 	case CSS_CAPTION_SIDE_BOTTOM:
-		fprintf(stream, "caption_side: bottom ");
+		fprintf(stream, "caption-side: bottom ");
 		break;
 	default:
 		break;
@@ -582,7 +752,7 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "clip: auto ");
 		break;
 	case CSS_CLIP_RECT:
-		fprintf(stream, "clip: rect( ");
+		fprintf(stream, "clip: rect(");
 
 		if (rect.top_auto)
 			fprintf(stream, "auto");
@@ -616,124 +786,6 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	val = css_computed_color(style, &color);
 	if (val == CSS_COLOR_COLOR) {
 		fprintf(stream, "color: #%08"PRIx32" ", color);
-	}
-
-	/* content */
-	val = css_computed_content(style, &content);
-	switch (val) {
-	case CSS_CONTENT_NONE:
-		fprintf(stream, "content: none ");
-		break;
-	case CSS_CONTENT_NORMAL:
-		fprintf(stream, "content: normal ");
-		break;
-	case CSS_CONTENT_SET:
-		fprintf(stream, "content:");
-
-		while (content->type != CSS_COMPUTED_CONTENT_NONE) {
-			fprintf(stream, " ");
-
-			switch (content->type) {
-			case CSS_COMPUTED_CONTENT_STRING:
-				fprintf(stream,	"\"%.*s\"",
-						(int) lwc_string_length(
-						content->data.string),
-						lwc_string_data(
-						content->data.string));
-				break;
-			case CSS_COMPUTED_CONTENT_URI:
-				fprintf(stream,	"uri(\"%.*s\")",
-						(int) lwc_string_length(
-						content->data.uri),
-						lwc_string_data(
-						content->data.uri));
-				break;
-			case CSS_COMPUTED_CONTENT_COUNTER:
-				fprintf(stream, "counter(%.*s)",
-						(int) lwc_string_length(
-						content->data.counter.name),
-						lwc_string_data(
-						content->data.counter.name));
-				break;
-			case CSS_COMPUTED_CONTENT_COUNTERS:
-				fprintf(stream, "counters(%.*s, \"%.*s\")",
-						(int) lwc_string_length(
-						content->data.counters.name),
-						lwc_string_data(
-						content->data.counters.name),
-						(int) lwc_string_length(
-						content->data.counters.sep),
-						lwc_string_data(
-						content->data.counters.sep));
-				break;
-			case CSS_COMPUTED_CONTENT_ATTR:
-				fprintf(stream, "attr(%.*s)",
-						(int) lwc_string_length(
-						content->data.attr),
-						lwc_string_data(
-						content->data.attr));
-				break;
-			case CSS_COMPUTED_CONTENT_OPEN_QUOTE:
-				fprintf(stream, "open-quote");
-				break;
-			case CSS_COMPUTED_CONTENT_CLOSE_QUOTE:
-				fprintf(stream, "close-quote");
-				break;
-			case CSS_COMPUTED_CONTENT_NO_OPEN_QUOTE:
-				fprintf(stream, "no-open-quote");
-				break;
-			case CSS_COMPUTED_CONTENT_NO_CLOSE_QUOTE:
-				fprintf(stream, "no-close-quote");
-				break;
-			}
-
-			content++;
-		}
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
-
-	/* counter-increment */
-	val = css_computed_counter_increment(style, &counter);
-	if ((val == CSS_COUNTER_INCREMENT_NONE) || (counter == NULL)) {
-		fprintf(stream, "counter-increment: none ");
-	} else {
-		fprintf(stream, "counter-increment:");
-
-		while (counter->name != NULL) {
-			fprintf(stream, " %.*s ",
-					(int) lwc_string_length(counter->name),
-					lwc_string_data(counter->name));
-
-			dump_css_fixed(stream, counter->value);
-
-			counter++;
-		}
-
-		fprintf(stream, " ");
-	}
-
-	/* counter-reset */
-	val = css_computed_counter_reset(style, &counter);
-	if ((val == CSS_COUNTER_RESET_NONE) || (counter == NULL)) {
-		fprintf(stream, "counter-reset: none ");
-	} else {
-		fprintf(stream, "counter-reset:");
-
-		while (counter->name != NULL) {
-			fprintf(stream, " %.*s ",
-					(int) lwc_string_length(counter->name),
-					lwc_string_data(counter->name));
-
-			dump_css_fixed(stream, counter->value);
-
-			counter++;
-		}
-
-		fprintf(stream, " ");
 	}
 
 	/* cursor */
@@ -800,6 +852,63 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	case CSS_CURSOR_PROGRESS:
 		fprintf(stream, " progress ");
+		break;
+	case CSS_CURSOR_NONE:
+		fprintf(stream, " none ");
+		break;
+	case CSS_CURSOR_CONTEXT_MENU:
+		fprintf(stream, " context-menu ");
+		break;
+	case CSS_CURSOR_CELL:
+		fprintf(stream, " cell ");
+		break;
+	case CSS_CURSOR_VERTICAL_TEXT:
+		fprintf(stream, " vertical-text ");
+		break;
+	case CSS_CURSOR_ALIAS:
+		fprintf(stream, " alias ");
+		break;
+	case CSS_CURSOR_COPY:
+		fprintf(stream, " copy ");
+		break;
+	case CSS_CURSOR_NO_DROP:
+		fprintf(stream, " no-drop ");
+		break;
+	case CSS_CURSOR_NOT_ALLOWED:
+		fprintf(stream, " not-allowed ");
+		break;
+	case CSS_CURSOR_EW_RESIZE:
+		fprintf(stream, " ew-resize ");
+		break;
+	case CSS_CURSOR_NS_RESIZE:
+		fprintf(stream, " ns-resize ");
+		break;
+	case CSS_CURSOR_NESW_RESIZE:
+		fprintf(stream, " nesw-resize ");
+		break;
+	case CSS_CURSOR_NWSE_RESIZE:
+		fprintf(stream, " nwse-resize ");
+		break;
+	case CSS_CURSOR_COL_RESIZE:
+		fprintf(stream, " col-resize ");
+		break;
+	case CSS_CURSOR_ROW_RESIZE:
+		fprintf(stream, " row-resize ");
+		break;
+	case CSS_CURSOR_ALL_SCROLL:
+		fprintf(stream, " all-scroll ");
+		break;
+	case CSS_CURSOR_ZOOM_IN:
+		fprintf(stream, " zoom-in ");
+		break;
+	case CSS_CURSOR_ZOOM_OUT:
+		fprintf(stream, " zoom-out ");
+		break;
+	case CSS_CURSOR_GRAB:
+		fprintf(stream, " grab ");
+		break;
+	case CSS_CURSOR_GRABBING:
+		fprintf(stream, " grabbing ");
 		break;
 	default:
 		break;
@@ -875,6 +984,24 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	case CSS_DISPLAY_INLINE_FLEX:
 		fprintf(stream, "display: inline-flex ");
 		break;
+	case CSS_DISPLAY_CONTENTS:
+		fprintf(stream, "display: contents ");
+		break;
+	case CSS_DISPLAY_FLOW_ROOT:
+		fprintf(stream, "display: flow-root ");
+		break;
+	case CSS_DISPLAY_RUBY:
+		fprintf(stream, "display: ruby ");
+		break;
+	case CSS_DISPLAY_RUBY_TEXT:
+		fprintf(stream, "display: ruby-text ");
+		break;
+	case CSS_DISPLAY_GRID:
+		fprintf(stream, "display: grid ");
+		break;
+	case CSS_DISPLAY_INLINE_GRID:
+		fprintf(stream, "display: inline-grid ");
+		break;
 	default:
 		break;
 	}
@@ -911,34 +1038,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	/* font-family */
 	val = css_computed_font_family(style, &string_list);
 	if (val != CSS_FONT_FAMILY_INHERIT) {
-		fprintf(stream, "font-family:");
-
-		if (string_list != NULL) {
-			while (*string_list != NULL) {
-				fprintf(stream, " \"%.*s\"",
-					(int) lwc_string_length(*string_list),
-					lwc_string_data(*string_list));
-
-				string_list++;
-			}
-		}
-		switch (val) {
-		case CSS_FONT_FAMILY_SERIF:
-			fprintf(stream, " serif ");
-			break;
-		case CSS_FONT_FAMILY_SANS_SERIF:
-			fprintf(stream, " sans-serif ");
-			break;
-		case CSS_FONT_FAMILY_CURSIVE:
-			fprintf(stream, " cursive ");
-			break;
-		case CSS_FONT_FAMILY_FANTASY:
-			fprintf(stream, " fantasy ");
-			break;
-		case CSS_FONT_FAMILY_MONOSPACE:
-			fprintf(stream, " monospace ");
-			break;
-		}
+		fprintf(stream, "font-family: ");
+		nscss_dump_families(stream, val, string_list);
+		fprintf(stream, " ");
 	}
 
 	/* font-size */
@@ -964,6 +1066,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	case CSS_FONT_SIZE_XX_LARGE:
 		fprintf(stream, "font-size: xx-large ");
+		break;
+	case CSS_FONT_SIZE_XXX_LARGE:
+		fprintf(stream, "font-size: xxx-large ");
 		break;
 	case CSS_FONT_SIZE_LARGER:
 		fprintf(stream, "font-size: larger ");
@@ -992,113 +1097,35 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "font-style: italic ");
 		break;
 	case CSS_FONT_STYLE_OBLIQUE:
-		fprintf(stream, "font-style: oblique ");
-		break;
-	default:
-		break;
-	}
-
-	/* font-variant */
-	val = css_computed_font_variant(style);
-	switch (val) {
-	case CSS_FONT_VARIANT_NORMAL:
-		fprintf(stream, "font-variant: normal ");
-		break;
-	case CSS_FONT_VARIANT_SMALL_CAPS:
-		fprintf(stream, "font-variant: small-caps ");
+		len1 = css_computed_font_angle(style);
+		if (len1 == CSS_FONT_STYLE_OBLIQUE_ANGLE)
+			fprintf(stream, "font-style: oblique ");
+		else if (len1 == 0)
+			fprintf(stream, "font-style: normal ");
+		else
+			fprintf(stream, "font-style: oblique %gdeg ",
+					FIXTOFLT(len1));
 		break;
 	default:
 		break;
 	}
 
 	/* font-weight */
-	val = css_computed_font_weight(style);
-	switch (val) {
-	case CSS_FONT_WEIGHT_NORMAL:
-		fprintf(stream, "font-weight: normal ");
-		break;
-	case CSS_FONT_WEIGHT_BOLD:
-		fprintf(stream, "font-weight: bold ");
-		break;
-	case CSS_FONT_WEIGHT_BOLDER:
-		fprintf(stream, "font-weight: bolder ");
-		break;
-	case CSS_FONT_WEIGHT_LIGHTER:
-		fprintf(stream, "font-weight: lighter ");
-		break;
-	case CSS_FONT_WEIGHT_100:
-		fprintf(stream, "font-weight: 100 ");
-		break;
-	case CSS_FONT_WEIGHT_200:
-		fprintf(stream, "font-weight: 200 ");
-		break;
-	case CSS_FONT_WEIGHT_300:
-		fprintf(stream, "font-weight: 300 ");
-		break;
-	case CSS_FONT_WEIGHT_400:
-		fprintf(stream, "font-weight: 400 ");
-		break;
-	case CSS_FONT_WEIGHT_500:
-		fprintf(stream, "font-weight: 500 ");
-		break;
-	case CSS_FONT_WEIGHT_600:
-		fprintf(stream, "font-weight: 600 ");
-		break;
-	case CSS_FONT_WEIGHT_700:
-		fprintf(stream, "font-weight: 700 ");
-		break;
-	case CSS_FONT_WEIGHT_800:
-		fprintf(stream, "font-weight: 800 ");
-		break;
-	case CSS_FONT_WEIGHT_900:
-		fprintf(stream, "font-weight: 900 ");
-		break;
-	default:
-		break;
-	}
+	fprintf(stream, "font-weight: %g ", FIXTOFLT(
+			css_computed_font_weight(style)));
 
 	/* height */
 	val = css_computed_height(style, &len1, &unit1);
-	switch (val) {
-	case CSS_HEIGHT_AUTO:
-		fprintf(stream, "height: auto ");
-		break;
-	case CSS_HEIGHT_SET:
-		fprintf(stream, "height: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
+	dump_size(stream, "height", val, "auto", len1, unit1);
 
 	/* left */
-	val = css_computed_left(style, &len1, &unit1);
+	val = css_computed_inset(style, 3, &len1, &unit1);
 	switch (val) {
 	case CSS_LEFT_AUTO:
 		fprintf(stream, "left: auto ");
 		break;
 	case CSS_LEFT_SET:
 		fprintf(stream, "left: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
-
-	/* letter-spacing */
-	val = css_computed_letter_spacing(style, &len1, &unit1);
-	switch (val) {
-	case CSS_LETTER_SPACING_NORMAL:
-		fprintf(stream, "letter-spacing: normal ");
-		break;
-	case CSS_LETTER_SPACING_SET:
-		fprintf(stream, "letter-spacing: ");
 
 		dump_css_unit(stream, len1, unit1);
 
@@ -1132,16 +1159,6 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
-	/* list-style-image */
-	val = css_computed_list_style_image(style, &url);
-	if (url != NULL) {
-		fprintf(stream, "list-style-image: url('%.*s') ",
-				(int) lwc_string_length(url),
-				lwc_string_data(url));
-	} else if (val == CSS_LIST_STYLE_IMAGE_NONE) {
-		fprintf(stream, "list-style-image: none ");
-	}
-
 	/* list-style-position */
 	val = css_computed_list_style_position(style);
 	switch (val) {
@@ -1150,58 +1167,6 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	case CSS_LIST_STYLE_POSITION_OUTSIDE:
 		fprintf(stream, "list-style-position: outside ");
-		break;
-	default:
-		break;
-	}
-
-	/* list-style-type */
-	val = css_computed_list_style_type(style);
-	switch (val) {
-	case CSS_LIST_STYLE_TYPE_DISC:
-		fprintf(stream, "list-style-type: disc ");
-		break;
-	case CSS_LIST_STYLE_TYPE_CIRCLE:
-		fprintf(stream, "list-style-type: circle ");
-		break;
-	case CSS_LIST_STYLE_TYPE_SQUARE:
-		fprintf(stream, "list-style-type: square ");
-		break;
-	case CSS_LIST_STYLE_TYPE_DECIMAL:
-		fprintf(stream, "list-style-type: decimal ");
-		break;
-	case CSS_LIST_STYLE_TYPE_DECIMAL_LEADING_ZERO:
-		fprintf(stream, "list-style-type: decimal-leading-zero ");
-		break;
-	case CSS_LIST_STYLE_TYPE_LOWER_ROMAN:
-		fprintf(stream, "list-style-type: lower-roman ");
-		break;
-	case CSS_LIST_STYLE_TYPE_UPPER_ROMAN:
-		fprintf(stream, "list-style-type: upper-roman ");
-		break;
-	case CSS_LIST_STYLE_TYPE_LOWER_GREEK:
-		fprintf(stream, "list-style-type: lower-greek ");
-		break;
-	case CSS_LIST_STYLE_TYPE_LOWER_LATIN:
-		fprintf(stream, "list-style-type: lower-latin ");
-		break;
-	case CSS_LIST_STYLE_TYPE_UPPER_LATIN:
-		fprintf(stream, "list-style-type: upper-latin ");
-		break;
-	case CSS_LIST_STYLE_TYPE_ARMENIAN:
-		fprintf(stream, "list-style-type: armenian ");
-		break;
-	case CSS_LIST_STYLE_TYPE_GEORGIAN:
-		fprintf(stream, "list-style-type: georgian ");
-		break;
-	case CSS_LIST_STYLE_TYPE_LOWER_ALPHA:
-		fprintf(stream, "list-style-type: lower-alpha ");
-		break;
-	case CSS_LIST_STYLE_TYPE_UPPER_ALPHA:
-		fprintf(stream, "list-style-type: upper-alpha ");
-		break;
-	case CSS_LIST_STYLE_TYPE_NONE:
-		fprintf(stream, "list-style-type: none ");
 		break;
 	default:
 		break;
@@ -1277,65 +1242,19 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 
 	/* max-height */
 	val = css_computed_max_height(style, &len1, &unit1);
-	switch (val) {
-	case CSS_MAX_HEIGHT_NONE:
-		fprintf(stream, "max-height: none ");
-		break;
-	case CSS_MAX_HEIGHT_SET:
-		fprintf(stream, "max-height: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
+	dump_size(stream, "max-height", val, "none", len1, unit1);
 
 	/* max-width */
 	val = css_computed_max_width(style, &len1, &unit1);
-	switch (val) {
-	case CSS_MAX_WIDTH_NONE:
-		fprintf(stream, "max-width: none ");
-		break;
-	case CSS_MAX_WIDTH_SET:
-		fprintf(stream, "max-width: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
+	dump_size(stream, "max-width", val, "none", len1, unit1);
 
 	/* min-height */
 	val = ns_computed_min_height(style, &len1, &unit1);
-	switch (val) {
-	case CSS_MIN_HEIGHT_SET:
-		fprintf(stream, "min-height: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
+	dump_size(stream, "min-height", val, "auto", len1, unit1);
 
 	/* min-width */
 	val = ns_computed_min_width(style, &len1, &unit1);
-	switch (val) {
-	case CSS_MIN_WIDTH_SET:
-		fprintf(stream, "min-width: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
+	dump_size(stream, "min-width", val, "auto", len1, unit1);
 
 	/* opacity */
 	val = css_computed_opacity(style, &len1);
@@ -1421,8 +1340,11 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
+	if (css_computed_box_sizing(style) == CSS_BOX_SIZING_BORDER_BOX)
+		fprintf(stream, "box-sizing: border-box ");
+
 	/* overflow */
-	val = css_computed_overflow_x(style);
+	val = css_computed_own_overflow_x(style);
 	switch (val) {
 	case CSS_OVERFLOW_VISIBLE:
 		fprintf(stream, "overflow-x: visible ");
@@ -1434,14 +1356,17 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "overflow-x: scroll ");
 		break;
 	case CSS_OVERFLOW_AUTO:
-		fprintf(stream, "overflow-x auto ");
+		fprintf(stream, "overflow-x: auto ");
+		break;
+	case CSS_OVERFLOW_CLIP:
+		fprintf(stream, "overflow-x: clip ");
 		break;
 	default:
 		break;
 	}
 
 	/* overflow */
-	val = css_computed_overflow_y(style);
+	val = css_computed_own_overflow_y(style);
 	switch (val) {
 	case CSS_OVERFLOW_VISIBLE:
 		fprintf(stream, "overflow-y: visible ");
@@ -1454,6 +1379,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	case CSS_OVERFLOW_AUTO:
 		fprintf(stream, "overflow-y: auto ");
+		break;
+	case CSS_OVERFLOW_CLIP:
+		fprintf(stream, "overflow-y: clip ");
 		break;
 	default:
 		break;
@@ -1530,36 +1458,15 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 	case CSS_POSITION_FIXED:
 		fprintf(stream, "position: fixed ");
 		break;
+	case CSS_POSITION_STICKY:
+		fprintf(stream, "position: sticky ");
+		break;
 	default:
 		break;
 	}
 
-	/* quotes */
-	val = css_computed_quotes(style, &string_list);
-	if (val == CSS_QUOTES_STRING && string_list != NULL) {
-		fprintf(stream, "quotes:");
-
-		while (*string_list != NULL) {
-			fprintf(stream, " \"%.*s\"",
-				(int) lwc_string_length(*string_list),
-				lwc_string_data(*string_list));
-
-			string_list++;
-		}
-
-		fprintf(stream, " ");
-	} else {
-		switch (val) {
-		case CSS_QUOTES_NONE:
-			fprintf(stream, "quotes: none ");
-			break;
-		default:
-			break;
-		}
-	}
-
 	/* right */
-	val = css_computed_right(style, &len1, &unit1);
+	val = css_computed_inset(style, 1, &len1, &unit1);
 	switch (val) {
 	case CSS_RIGHT_AUTO:
 		fprintf(stream, "right: auto ");
@@ -1588,95 +1495,8 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
-	/* text-align */
-	val = css_computed_text_align(style);
-	switch (val) {
-	case CSS_TEXT_ALIGN_LEFT:
-		fprintf(stream, "text-align: left ");
-		break;
-	case CSS_TEXT_ALIGN_RIGHT:
-		fprintf(stream, "text-align: right ");
-		break;
-	case CSS_TEXT_ALIGN_CENTER:
-		fprintf(stream, "text-align: center ");
-		break;
-	case CSS_TEXT_ALIGN_JUSTIFY:
-		fprintf(stream, "text-align: justify ");
-		break;
-	case CSS_TEXT_ALIGN_DEFAULT:
-		fprintf(stream, "text-align: default ");
-		break;
-	case CSS_TEXT_ALIGN_LIBCSS_LEFT:
-		fprintf(stream, "text-align: -libcss-left ");
-		break;
-	case CSS_TEXT_ALIGN_LIBCSS_CENTER:
-		fprintf(stream, "text-align: -libcss-center ");
-		break;
-	case CSS_TEXT_ALIGN_LIBCSS_RIGHT:
-		fprintf(stream, "text-align: -libcss-right ");
-		break;
-	default:
-		break;
-	}
-
-	/* text-decoration */
-	val = css_computed_text_decoration(style);
-	if (val == CSS_TEXT_DECORATION_NONE) {
-		fprintf(stream, "text-decoration: none ");
-	} else {
-		fprintf(stream, "text-decoration:");
-
-		if (val & CSS_TEXT_DECORATION_BLINK) {
-			fprintf(stream, " blink");
-		}
-		if (val & CSS_TEXT_DECORATION_LINE_THROUGH) {
-			fprintf(stream, " line-through");
-		}
-		if (val & CSS_TEXT_DECORATION_OVERLINE) {
-			fprintf(stream, " overline");
-		}
-		if (val & CSS_TEXT_DECORATION_UNDERLINE) {
-			fprintf(stream, " underline");
-		}
-
-		fprintf(stream, " ");
-	}
-
-	/* text-indent */
-	val = css_computed_text_indent(style, &len1, &unit1);
-	switch (val) {
-	case CSS_TEXT_INDENT_SET:
-		fprintf(stream, "text-indent: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
-
-	/* text-transform */
-	val = css_computed_text_transform(style);
-	switch (val) {
-	case CSS_TEXT_TRANSFORM_CAPITALIZE:
-		fprintf(stream, "text-transform: capitalize ");
-		break;
-	case CSS_TEXT_TRANSFORM_UPPERCASE:
-		fprintf(stream, "text-transform: uppercase ");
-		break;
-	case CSS_TEXT_TRANSFORM_LOWERCASE:
-		fprintf(stream, "text-transform: lowercase ");
-		break;
-	case CSS_TEXT_TRANSFORM_NONE:
-		fprintf(stream, "text-transform: none ");
-		break;
-	default:
-		break;
-	}
-
 	/* top */
-	val = css_computed_top(style, &len1, &unit1);
+	val = css_computed_inset(style, 0, &len1, &unit1);
 	switch (val) {
 	case CSS_TOP_AUTO:
 		fprintf(stream, "top: auto ");
@@ -1762,61 +1582,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		break;
 	}
 
-	/* white-space */
-	val = css_computed_white_space(style);
-	switch (val) {
-	case CSS_WHITE_SPACE_NORMAL:
-		fprintf(stream, "white-space: normal ");
-		break;
-	case CSS_WHITE_SPACE_PRE:
-		fprintf(stream, "white-space: pre ");
-		break;
-	case CSS_WHITE_SPACE_NOWRAP:
-		fprintf(stream, "white-space: nowrap ");
-		break;
-	case CSS_WHITE_SPACE_PRE_WRAP:
-		fprintf(stream, "white-space: pre-wrap ");
-		break;
-	case CSS_WHITE_SPACE_PRE_LINE:
-		fprintf(stream, "white-space: pre-line ");
-		break;
-	default:
-		break;
-	}
-
 	/* width */
 	val = css_computed_width(style, &len1, &unit1);
-	switch (val) {
-	case CSS_WIDTH_AUTO:
-		fprintf(stream, "width: auto ");
-		break;
-	case CSS_WIDTH_SET:
-		fprintf(stream, "width: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
-
-	/* word-spacing */
-	val = css_computed_word_spacing(style, &len1, &unit1);
-	switch (val) {
-	case CSS_WORD_SPACING_NORMAL:
-		fprintf(stream, "word-spacing: normal ");
-		break;
-	case CSS_WORD_SPACING_SET:
-		fprintf(stream, "word-spacing: ");
-
-		dump_css_unit(stream, len1, unit1);
-
-		fprintf(stream, " ");
-		break;
-	default:
-		break;
-	}
+	dump_size(stream, "width", val, "auto", len1, unit1);
 
 	/* z-index */
 	val = css_computed_z_index(style, &zindex);
@@ -1825,11 +1593,13 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style)
 		fprintf(stream, "z-index: auto ");
 		break;
 	case CSS_Z_INDEX_SET:
-		fprintf(stream, "z-index: %"PRId32" ", zindex);
+		fprintf(stream, "z-index: %"PRId32" ", zindex >> CSS_RADIX_POINT);
 		break;
 	default:
 		break;
 	}
+
+	dump_texts(stream, style);
 
 	fprintf(stream, "}");
 }

@@ -22,6 +22,8 @@
  * implementation of box tree inspection.
  */
 
+#include <math.h>
+#include <string.h>
 #include <stdio.h>
 #include <dom/dom.h>
 
@@ -32,12 +34,162 @@
 #include "netsurf/content.h"
 #include "netsurf/mouse.h"
 #include "css/utils.h"
+#include "css/value.h"
 #include "css/dump.h"
 #include "desktop/scrollbar.h"
 
+#include "content/hlcache.h"
 #include "html/private.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/layout_text.h"
+#include "html/layers.h"
+#include "html/layout_contain.h"
+#include "html/layout_internal.h"
+#include "html/columns.h"
+#include "html/transform.h"
+
+/** Whether a node is a body element. */
+static bool is_body_node(dom_node *node)
+{
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	dom_node_type kind;
+
+	return dom_node_get_node_type(node, &kind) == DOM_NO_ERR &&
+			kind == DOM_ELEMENT_NODE &&
+			dom_html_element_get_tag_type(node, &type) ==
+			DOM_NO_ERR && type == DOM_HTML_ELEMENT_TYPE_BODY;
+}
+
+/** Whether a box is of the first body element of a document. */
+static bool is_body(const struct box *box)
+{
+	dom_node *node, *before;
+	bool first;
+
+	if (box->node == NULL || is_body_node(box->node) == false)
+		return false;
+	node = dom_node_ref(box->node);
+	do {
+		if (dom_node_get_previous_sibling(node, &before) != DOM_NO_ERR)
+			before = NULL;
+		dom_node_unref(node);
+		node = before;
+	} while (node != NULL && is_body_node(node) == false);
+	first = node == NULL;
+	if (node != NULL)
+		dom_node_unref(node);
+	return first;
+}
+
+/* exported interface documented in html/box_inspect.h */
+bool box_overflow_moves_up(const struct box *box)
+{
+	const struct box *root = box->parent;
+
+	return root != NULL && root->style != NULL && (root->parent == NULL ||
+			root->parent->parent == NULL) &&
+			(box->type == BOX_BLOCK || box->type == BOX_FLEX ||
+			box->type == BOX_TABLE) &&
+			layout_contain_any(box) == false &&
+			layout_contain_any(root) == false &&
+			css_computed_overflow_x(root->style) ==
+			CSS_OVERFLOW_VISIBLE &&
+			css_computed_overflow_y(root->style) ==
+			CSS_OVERFLOW_VISIBLE && is_body(box);
+}
+
+/** Whether a box is text or an inline element, which never cut anything. */
+static bool is_plain_inline(const struct box *box)
+{
+	return box->object == NULL && (box->type == BOX_TEXT ||
+			box->type == BOX_BR || box->type == BOX_INLINE_END ||
+			(box->type == BOX_INLINE && (box->flags & (IFRAME |
+			REPLACE_DIM)) == 0));
+}
+
+/* exported interface documented in html/box_inspect.h */
+bool box_clip_margin(const css_unit_ctx *ctx, const struct box *box, int m[4])
+{
+	bool clips_x = box_overflow_x(box) == CSS_OVERFLOW_CLIP;
+	bool clips_y = box_overflow_y(box) == CSS_OVERFLOW_CLIP;
+	lwc_string *value = css_computed_overflow_clip_margin(box->style);
+	struct css_amount v = { 0 };
+	const char *text;
+	bool content, border;
+	int i;
+
+	m[TOP] = m[RIGHT] = m[BOTTOM] = m[LEFT] = 0;
+	if (value == NULL || (clips_x == false && clips_y == false))
+		return false;
+	text = lwc_string_data(value);
+	content = css_value_word(&text, "content-box");
+	border = content == false && css_value_word(&text, "border-box");
+	css_amount_read(&text, box->style, ctx, 0, &v);
+	for (i = 0; i < 4; i++)
+		if (i == TOP || i == BOTTOM ? clips_y : clips_x)
+			m[i] = lround(v.value) + (border ?
+					box->border[i].width : content ?
+					-box->padding[i] : 0);
+	return true;
+}
+
+/* exported interface documented in html/box_inspect.h */
+uint8_t box_overflow_x(const struct box *box)
+{
+	uint8_t overflow = css_computed_overflow_x(box->style);
+
+	if (is_plain_inline(box))
+		return CSS_OVERFLOW_VISIBLE;
+	if (overflow != CSS_OVERFLOW_VISIBLE && box->object != NULL &&
+			content_get_type(box->object) != CONTENT_HTML)
+		return CSS_OVERFLOW_CLIP;
+	return overflow != CSS_OVERFLOW_VISIBLE && (box->parent == NULL ||
+			box_overflow_moves_up(box)) ?
+			(uint8_t) CSS_OVERFLOW_VISIBLE : overflow;
+}
+
+/* exported interface documented in html/box_inspect.h */
+uint8_t box_overflow_y(const struct box *box)
+{
+	uint8_t overflow = css_computed_overflow_y(box->style);
+
+	if (is_plain_inline(box))
+		return CSS_OVERFLOW_VISIBLE;
+	if (overflow != CSS_OVERFLOW_VISIBLE && box->object != NULL &&
+			content_get_type(box->object) != CONTENT_HTML)
+		return CSS_OVERFLOW_CLIP;
+	return overflow != CSS_OVERFLOW_VISIBLE && (box->parent == NULL ||
+			box_overflow_moves_up(box)) ?
+			(uint8_t) CSS_OVERFLOW_VISIBLE : overflow;
+}
+
+/** Whether a kind of overflow does not let the user scroll. */
+static bool stops_user(uint8_t overflow)
+{
+	return overflow == CSS_OVERFLOW_HIDDEN || overflow == CSS_OVERFLOW_CLIP;
+}
+
+/* exported interface documented in html/layers.h */
+void html_window_is_still(struct hlcache_handle *h, bool *x, bool *y)
+{
+	const html_content *c;
+	const struct box *box;
+
+	*x = *y = false;
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return;
+	c = (const html_content *) hlcache_handle_get_content(h);
+	if (c == NULL || c->layout == NULL || c->layout->style == NULL)
+		return;
+	for (box = c->layout->children; box != NULL; box = box->next)
+		if (box->style != NULL && box_overflow_moves_up(box))
+			break;
+	if (box == NULL)
+		box = c->layout;
+	*x = stops_user(css_computed_overflow_x(box->style));
+	*y = stops_user(css_computed_overflow_y(box->style));
+}
 
 /**
  * Direction to move in a box-tree walk
@@ -79,6 +231,7 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 		   bool *physically)
 {
 	css_computed_clip_rect css_rect;
+	int m[4];
 
 	if (box->style != NULL &&
 	    css_computed_position(box->style) == CSS_POSITION_ABSOLUTE &&
@@ -150,24 +303,24 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 		*physically = true;
 		return true;
 	}
-	if (box->list_marker && box->list_marker->x - box->x <= x +
-	    box->list_marker->border[LEFT].width &&
-	    x < box->list_marker->x - box->x +
-	    box->list_marker->padding[LEFT] +
-	    box->list_marker->width +
-	    box->list_marker->border[RIGHT].width +
-	    box->list_marker->padding[RIGHT] &&
-	    box->list_marker->y - box->y <= y +
-	    box->list_marker->border[TOP].width &&
-	    y < box->list_marker->y - box->y +
-	    box->list_marker->padding[TOP] +
-	    box->list_marker->height +
-	    box->list_marker->border[BOTTOM].width +
-	    box->list_marker->padding[BOTTOM]) {
+	if (box->style != NULL && box_clip_margin(unit_len_ctx, box, m) &&
+			(box_overflow_x(box) != CSS_OVERFLOW_CLIP ||
+			(x >= -m[LEFT] && x < box->padding[LEFT] + box->width +
+			box->padding[RIGHT] + m[RIGHT])) &&
+			(box_overflow_y(box) != CSS_OVERFLOW_CLIP ||
+			(y >= -m[TOP] && y < box->padding[TOP] + box->height +
+			box->padding[BOTTOM] + m[BOTTOM]))) {
+		*physically = false;
+		return true;
+	}
+	if (box->list_marker != NULL && x >= box->list_marker->x &&
+			x < box->list_marker->x + box->list_marker->width &&
+			y >= box->list_marker->y &&
+			y < box->list_marker->y + box->list_marker->height) {
 		*physically = true;
 		return true;
 	}
-	if ((box->style && css_computed_overflow_x(box->style) ==
+	if ((box->style && box_overflow_x(box) ==
 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
 		if (box->descendant_x0 <= x &&
 		    x < box->descendant_x1) {
@@ -175,7 +328,7 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 			return true;
 		}
 	}
-	if ((box->style && css_computed_overflow_y(box->style) ==
+	if ((box->style && box_overflow_y(box) ==
 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
 		if (box->descendant_y0 <= y &&
 		    y < box->descendant_y1) {
@@ -186,6 +339,32 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 	return false;
 }
 
+
+/** Get the box that the place of a box is relative to, or NULL. */
+static struct box *holder_of(const struct box *box)
+{
+	if (box->holder != NULL)
+		return box->holder;
+	return box_is_float(box) && box->float_container != NULL ?
+			box->float_container : box->parent;
+}
+
+/**
+ * Go from what holds a box into the box or back.
+ *
+ * In a box with columns this is in the column of the last search.
+ */
+static void move_into(const struct box *b, int *x, int *y, int sign)
+{
+	const struct box *hold = holder_of(b);
+
+	*x += sign * b->x;
+	*y += sign * b->y;
+	if (hold != NULL && hold->multicol != NULL && b->holder == NULL) {
+		*x += sign * hold->multicol->find_x;
+		*y += sign * hold->multicol->find_y;
+	}
+}
 
 /**
  * Move from box to next box in given direction, adjusting for box coord change
@@ -207,8 +386,7 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
 		b = b->children;
 		if (b == NULL)
 			break;
-		*x += b->x;
-		*y += b->y;
+		move_into(b, x, y, 1);
 		if (!box_is_float(b)) {
 			rb = b;
 			break;
@@ -217,20 +395,17 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
 
 	case BOX_WALK_NEXT_SIBLING:
 		do {
-			*x -= b->x;
-			*y -= b->y;
+			move_into(b, x, y, -1);
 			b = b->next;
 			if (b == NULL)
 				break;
-			*x += b->x;
-			*y += b->y;
+			move_into(b, x, y, 1);
 		} while (box_is_float(b));
 		rb = b;
 		break;
 
 	case BOX_WALK_PARENT:
-		*x -= b->x;
-		*y -= b->y;
+		move_into(b, x, y, -1);
 		rb = b->parent;
 		break;
 
@@ -238,25 +413,21 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
 		b = b->float_children;
 		if (b == NULL)
 			break;
-		*x += b->x;
-		*y += b->y;
+		move_into(b, x, y, 1);
 		rb = b;
 		break;
 
 	case BOX_WALK_NEXT_FLOAT_SIBLING:
-		*x -= b->x;
-		*y -= b->y;
+		move_into(b, x, y, -1);
 		b = b->next_float;
 		if (b == NULL)
 			break;
-		*x += b->x;
-		*y += b->y;
+		move_into(b, x, y, 1);
 		rb = b;
 		break;
 
 	case BOX_WALK_FLOAT_CONTAINER:
-		*x -= b->x;
-		*y -= b->y;
+		move_into(b, x, y, -1);
 		rb = b->float_container;
 		break;
 
@@ -312,6 +483,8 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 	}
 
  skip_children:
+	if (b->flags & SEARCH_ROOT)
+		return NULL;
 	tx = *x; ty = *y;
 	n = box_move_xy(b, BOX_WALK_NEXT_FLOAT_SIBLING, &tx, &ty);
 	if (n) {
@@ -334,6 +507,8 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 	while (b) {
 		while (!b->next && b->parent) {
 			b = box_move_xy(b, BOX_WALK_PARENT, x, y);
+			if (b->flags & SEARCH_ROOT)
+				return NULL;
 			if (box_is_float(b)) {
 				/* Go on to next float, if there is one */
 				goto skip_children;
@@ -354,6 +529,8 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 
 		} else if (b->parent) {
 			b = box_move_xy(b, BOX_WALK_PARENT, x, y);
+			if (b->flags & SEARCH_ROOT)
+				return NULL;
 			if (box_is_float(b)) {
 				/* Go on to next float, if there is one */
 				goto skip_children;
@@ -501,14 +678,14 @@ box_nearest_text_box(struct box *box,
 		if (child->type == BOX_FLOAT_LEFT ||
 		    child->type == BOX_FLOAT_RIGHT) {
 			c_bx = fx + child->x -
-				scrollbar_get_offset(child->scroll_x);
+				box_scroll_x(child);
 			c_by = fy + child->y -
-				scrollbar_get_offset(child->scroll_y);
+				box_scroll_y(child);
 		} else {
 			c_bx = bx + child->x -
-				scrollbar_get_offset(child->scroll_x);
+				box_scroll_x(child);
 			c_by = by + child->y -
-				scrollbar_get_offset(child->scroll_y);
+				box_scroll_y(child);
 		}
 		if (child->float_children) {
 			c_fx = c_bx;
@@ -545,23 +722,126 @@ box_nearest_text_box(struct box *box,
 }
 
 
-/* Exported function documented in html/box.h */
+/** Get the position property of a box. */
+static enum css_position_e position_of(const struct box *box)
+{
+	return box->style == NULL ? CSS_POSITION_STATIC :
+			css_computed_position(box->style);
+}
+
+/** Whether the scrolling of a box above moves a box. */
+static bool moves_with(const struct box *box, const struct box *scroller)
+{
+	enum css_position_e pos = position_of(box);
+	const struct box *b;
+	bool holds;
+
+	for (b = html_box_above(box); b != NULL; b = html_box_above(b)) {
+		holds = html_box_holds_all(b) ||
+				(pos != CSS_POSITION_FIXED &&
+				(pos != CSS_POSITION_ABSOLUTE ||
+				position_of(b) != CSS_POSITION_STATIC));
+		if (b == scroller)
+			return holds;
+		if (holds)
+			pos = position_of(b);
+	}
+	return false;
+}
+
+/*
+ * Exported function documented in html/box.h
+ *
+ * A float has no container before its first layout, its parent stands in.
+ */
 void box_coords(struct box *box, int *x, int *y)
 {
-	*x = box->x;
-	*y = box->y;
+	const struct box *start = box;
+	struct rect area;
+	int sx, sy, run, column;
+	bool held;
+
+	*x = box->x + box->stick_x;
+	*y = box->y + box->stick_y;
 	while (box->parent) {
-		if (box_is_float(box)) {
-			assert(box->float_container);
-			box = box->float_container;
-		} else {
-			box = box->parent;
+		held = box->holder == NULL;
+		box = holder_of(box);
+		if (held && box->multicol != NULL) {
+			area.x0 = *x;
+			area.y0 = *y;
+			area.x1 = *x + start->padding[LEFT] + start->width +
+					start->padding[RIGHT];
+			area.y1 = *y + start->padding[TOP] + start->height +
+					start->padding[BOTTOM];
+			column = columns_find(box->multicol, &area, false,
+					&run);
+			columns_shift(box->multicol, run, column, &sx, &sy);
+			*x += sx;
+			*y += sy;
 		}
-		*x += box->x - scrollbar_get_offset(box->scroll_x);
-		*y += box->y - scrollbar_get_offset(box->scroll_y);
+		*x += box->x + box->stick_x;
+		*y += box->y + box->stick_y;
+		sx = box_scroll_x(box);
+		sy = box_scroll_y(box);
+		if ((sx != 0 || sy != 0) && moves_with(start, box)) {
+			*x -= sx;
+			*y -= sy;
+		}
 	}
 }
 
+
+/* Exported function documented in html/box_inspect.h */
+int box_parts(struct box *box, int part, int *x, int *y, struct rect *clip)
+{
+	const struct box *b = box, *hold = NULL;
+	const struct box_columns *c;
+	struct rect area = { 0, 0, 0, 0 }, inner;
+	int run, column, last_run, last, count = 0, dx, dy, i, k;
+	int own_x, own_y, x0, y0;
+
+	for (b = box; b->parent != NULL; b = hold) {
+		area.x0 += b->x;
+		area.y0 += b->y;
+		hold = holder_of(b);
+		if (b->holder == NULL && hold->multicol != NULL)
+			break;
+	}
+	if (hold == NULL || b->parent == NULL)
+		return 1;
+	c = hold->multicol;
+	area.x1 = area.x0 + box->padding[LEFT] + box->width +
+			box->padding[RIGHT];
+	area.y1 = area.y0 + box->padding[TOP] + box->height +
+			box->padding[BOTTOM];
+	inner = area;
+	area.x0 -= box->border[LEFT].width;
+	area.y0 -= box->border[TOP].width;
+	area.x1 += box->border[RIGHT].width;
+	area.y1 += box->border[BOTTOM].width;
+	column = columns_find(c, &area, false, &run);
+	last = columns_find(c, &area, true, &last_run);
+	if (run > last_run || (run == last_run && column >= last))
+		return 1;
+	k = columns_find(c, &inner, false, &i);
+	columns_shift(c, i, k, &own_x, &own_y);
+	for (i = run; i <= last_run; i++)
+		for (k = i == run ? column : 0; k < c->runs[i].count &&
+				(i < last_run || k <= last); k++) {
+			if (count++ != part)
+				continue;
+			columns_shift(c, i, k, &dx, &dy);
+			*x += dx - own_x;
+			*y += dy - own_y;
+			columns_area(c, i, k, clip);
+			box_coords((struct box *) hold, &x0, &y0);
+			clip->x0 += x0 - box_scroll_x(hold);
+			clip->x1 += x0 - box_scroll_x(hold);
+			clip->y0 += y0 - box_scroll_y(hold);
+			clip->y1 += y0 - box_scroll_y(hold);
+		}
+	return count;
+}
 
 /* Exported function documented in html/box.h */
 void box_bounds(struct box *box, struct rect *r)
@@ -579,6 +859,45 @@ void box_bounds(struct box *box, struct rect *r)
 
 
 /* Exported function documented in html/box.h */
+bool box_takes_pointer(const struct box *box)
+{
+	lwc_string *value;
+
+	if ((box->flags & PASSED) != 0)
+		return false;
+	while (box != NULL && box->style == NULL)
+		box = box->parent;
+	if (box == NULL)
+		return true;
+	value = css_computed_pointer_events(box->style);
+	return value == NULL || strcmp(lwc_string_data(value), "none") != 0;
+}
+
+
+/* Exported function documented in html/box.h */
+struct dom_node *box_element(const struct box *box)
+{
+	dom_node_type type = DOM_TEXT_NODE;
+	int depth = 0;
+
+	if (box->type == BOX_TEXT && box->node == NULL) {
+		for (box = box->prev; box != NULL; box = box->prev) {
+			if (box->type == BOX_INLINE_END)
+				depth++;
+			else if (box->type == BOX_INLINE &&
+					box->inline_end != NULL && depth-- == 0)
+				break;
+		}
+	}
+	if (box == NULL || box->node == NULL ||
+			dom_node_get_node_type(box->node, &type) !=
+			DOM_NO_ERR || type != DOM_ELEMENT_NODE)
+		return NULL;
+	return box->node;
+}
+
+
+/* Exported function documented in html/box.h */
 struct box *
 box_at_point(const css_unit_ctx *unit_len_ctx,
 	     struct box *box,
@@ -591,22 +910,238 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 	assert(box);
 
 	skip_children = false;
-	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
+	while (true) {
+		if (skip_children == false && box->multicol != NULL)
+			columns_search(box->multicol, x - *box_x, y - *box_y);
+		box = box_next_xy(box, box_x, box_y, skip_children);
+		if (box == NULL)
+			break;
+		if (box->flags & LAYER) {
+			skip_children = true;
+			continue;
+		}
 		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
 				       &physically)) {
-			*box_x -= scrollbar_get_offset(box->scroll_x);
-			*box_y -= scrollbar_get_offset(box->scroll_y);
+			*box_x -= box_scroll_x(box);
+			*box_y -= box_scroll_y(box);
 
-			if (physically)
+			if (physically && box_takes_pointer(box))
 				return box;
 
-			skip_children = false;
+			skip_children = layout_contain_hides(box);
 		} else {
 			skip_children = true;
 		}
 	}
 
 	return NULL;
+}
+
+
+/** Get the parts of an inline box with vertical text. */
+static int vertical_parts(const struct box *box, double (*out)[4], int size)
+{
+	const struct box *b;
+	int count = 0, from, to, top = 0, bottom = 0;
+
+	for (b = box; b != NULL; b = b->next) {
+		if (b->type == BOX_FLOAT_LEFT || b->type == BOX_FLOAT_RIGHT)
+			continue;
+		from = b->y - b->border[TOP].width - box->y;
+		to = b->y + b->padding[TOP] + b->height + b->padding[BOTTOM] +
+				b->border[BOTTOM].width - box->y;
+		if (b == box || (b->flags & NEW_LINE)) {
+			if (count == size)
+				break;
+			top = from;
+			bottom = to;
+			out[count][0] = (b == box ? 0 : b->x - box->x -
+					box->padding[LEFT]) -
+					box->border[LEFT].width;
+			out[count][2] = box->border[LEFT].width +
+					box->padding[LEFT] + box->width +
+					box->padding[RIGHT] +
+					box->border[RIGHT].width;
+			count++;
+		}
+		top = min(top, from);
+		bottom = max(bottom, to);
+		out[count - 1][1] = top;
+		out[count - 1][3] = bottom - top;
+		if (b == box->inline_end)
+			break;
+	}
+	return count;
+}
+
+/* Exported function documented in html/box_inspect.h */
+void box_inline_bounds(const struct box *box, int out[4])
+{
+	double part[64][4];
+	int i, count = vertical_parts(box, part, 64);
+	double x0 = part[0][0], y0 = part[0][1];
+	double x1 = x0 + part[0][2], y1 = y0 + part[0][3];
+
+	for (i = 1; i < count; i++) {
+		x0 = min(x0, part[i][0]);
+		y0 = min(y0, part[i][1]);
+		x1 = max(x1, part[i][0] + part[i][2]);
+		y1 = max(y1, part[i][1] + part[i][3]);
+	}
+	out[0] = x0;
+	out[1] = y0;
+	out[2] = x1 - x0;
+	out[3] = y1 - y0;
+}
+
+/* Exported function documented in html/box_inspect.h */
+void box_line_extent(const struct box *box, const struct box *from, int *x0,
+		int *x1)
+{
+	const struct box *b;
+	int left, right;
+
+	*x0 = INT_MAX;
+	*x1 = INT_MIN;
+	for (b = from; b != NULL && (b == from || (b->flags & NEW_LINE) == 0);
+			b = b->next) {
+		if (lh__box_is_float_box(b) == false &&
+				layout_leaves_line(b) == false &&
+				(b->type != BOX_TEXT || b->length > 0)) {
+			left = b->x;
+			right = b->x + b->width;
+			if (b->type != BOX_TEXT && b->type != BOX_INLINE_END) {
+				left -= b->border[LEFT].width;
+				right += b->padding[LEFT];
+			}
+			if (b->type != BOX_TEXT)
+				right += b->padding[RIGHT] +
+						b->border[RIGHT].width;
+			if (b->type == BOX_INLINE && b->inline_end != NULL)
+				right = b->x + b->padding[LEFT];
+			*x0 = min(*x0, left);
+			*x1 = max(*x1, right);
+		}
+		if (b == box->inline_end)
+			break;
+	}
+	if (*x0 > *x1)
+		*x0 = *x1 = from->x;
+}
+
+/** List the parts of an inline element, like box_line_parts(). */
+static int mixed_line_parts(const struct box *box, double (*out)[4], int size)
+{
+	const struct box *b;
+	int count = 0, x0, x1;
+
+	for (b = box; b != NULL && count < size; b = b->next) {
+		if (b == box || (b->flags & NEW_LINE) != 0) {
+			box_line_extent(box, b, &x0, &x1);
+			out[count][0] = x0 - box->x;
+			out[count][1] = b == box ? -box->border[TOP].width :
+					b->y - box->y - box->border[TOP].width;
+			out[count][2] = x1 - x0;
+			out[count][3] = box->height + box->padding[TOP] +
+					box->padding[BOTTOM] +
+					box->border[TOP].width +
+					box->border[BOTTOM].width;
+			count++;
+		}
+		if (b == box->inline_end)
+			break;
+	}
+	return count;
+}
+
+/* Exported function documented in html/box_inspect.h */
+int box_line_parts(const struct box *box, double (*out)[4], int size)
+{
+	const struct box *b, *end = box->inline_end;
+	int count = 0, right = 0, from = box->x - box->border[LEFT].width;
+
+	if (box->mode != 0)
+		return vertical_parts(box, out, size);
+	if (box->parent != NULL && box->parent->bidi)
+		return mixed_line_parts(box, out, size);
+	for (b = box->next; b != NULL && count < size; b = b->next) {
+		if (count > 0 && b->flags & NEW_LINE)
+			from = -1;
+		if (b == end || b->type == BOX_TEXT ||
+				b->type == BOX_INLINE_BLOCK ||
+				b->type == BOX_INLINE_FLEX) {
+			if (from < 0 || count == 0) {
+				if (from < 0)
+					from = b->x;
+				out[count][0] = from - box->x;
+				out[count][1] = b->y - box->y -
+						box->border[TOP].width;
+				out[count][3] = box->height +
+						box->padding[TOP] +
+						box->padding[BOTTOM] +
+						box->border[TOP].width +
+						box->border[BOTTOM].width;
+				count++;
+			}
+			right = b->x + b->width;
+			if (b == end)
+				right += b->padding[RIGHT] +
+						b->border[RIGHT].width;
+			out[count - 1][2] = right - from;
+		}
+		if (b == end)
+			break;
+	}
+	return count;
+}
+
+/** Whether a point is on a line of an inline box. */
+static bool is_on_line(struct box *box, int x, int y)
+{
+	double part[64][4];
+	int i, count = box_line_parts(box, part, 64);
+
+	for (i = 0; i < count; i++)
+		if (x >= part[i][0] && x < part[i][0] + part[i][2] &&
+				y >= part[i][1] &&
+				y < part[i][1] + part[i][3])
+			return true;
+	return false;
+}
+
+/* Exported function documented in html/box_inspect.h */
+int box_hits(const css_unit_ctx *unit_len_ctx, struct box *box, int x, int y,
+		int box_x, int box_y, struct box **out, int size)
+{
+	bool skip = false, physically;
+	int count = 0;
+
+	if (layout_contain_hides(box))
+		return 0;
+	while (count < size) {
+		if (skip == false && box->multicol != NULL)
+			columns_search(box->multicol, x - box_x, y - box_y);
+		box = box_next_xy(box, &box_x, &box_y, skip);
+		if (box == NULL)
+			break;
+		skip = true;
+		if ((box->flags & LAYER) != 0)
+			continue;
+		if (box->type == BOX_INLINE && box->inline_end != NULL) {
+			skip = false;
+			if (is_on_line(box, x - box_x, y - box_y) &&
+					box_takes_pointer(box))
+				out[count++] = box;
+		} else if (box_contains_point(unit_len_ctx, box, x - box_x,
+				y - box_y, &physically)) {
+			skip = layout_contain_hides(box);
+			box_x -= box_scroll_x(box);
+			box_y -= box_scroll_y(box);
+			if (physically && box_takes_pointer(box))
+				out[count++] = box;
+		}
+	}
+	return count;
 }
 
 
@@ -751,8 +1286,11 @@ void box_dump(FILE *stream, struct box *box, unsigned int depth, bool style)
 	}
 	if (box->gadget)
 		fprintf(stream, "(gadget) ");
-	if (style && box->style)
-		nscss_dump_computed_style(stream, box->style);
+	if (style && box->style) {
+		const css_unit_ctx none = { .device_dpi = F_96 };
+
+		nscss_dump_computed_style(stream, box->style, &none);
+	}
 	if (box->href)
 		fprintf(stream, " -> '%s'", nsurl_access(box->href));
 	if (box->target)
@@ -783,8 +1321,8 @@ void box_dump(FILE *stream, struct box *box, unsigned int depth, bool style)
 				[box->col[i].type],
 				((const char *[]) {
 					"normal",
-					"positioned"})
-				[box->col[i].positioned],
+					"merged"})
+				[box->col[i].merged],
 				box->col[i].width,
 				box->col[i].min, box->col[i].max);
 		}
@@ -825,9 +1363,129 @@ void box_dump(FILE *stream, struct box *box, unsigned int depth, bool style)
 }
 
 
+/* exported interface documented in html/box_inspect.h */
+void box_scroll_back(const struct box *box, int *x, int *y)
+{
+	*x = *y = 0;
+	if (box->scrolls_back == false)
+		return;
+	if (css_computed_overflow_x(box->style) != CSS_OVERFLOW_VISIBLE)
+		*x = -box->descendant_x0 - box->border[LEFT].width;
+	if (css_computed_overflow_y(box->style) != CSS_OVERFLOW_VISIBLE)
+		*y = -box->descendant_y0 - box->border[TOP].width;
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+int box_scroll_x(const struct box *box)
+{
+	int x, y;
+
+	if (box->scroll_x == NULL)
+		return box->shift_x;
+	box_scroll_back(box, &x, &y);
+	return scrollbar_get_offset(box->scroll_x) - x;
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+int box_scroll_y(const struct box *box)
+{
+	int x, y;
+
+	if (box->scroll_y == NULL)
+		return box->shift_y;
+	box_scroll_back(box, &x, &y);
+	return scrollbar_get_offset(box->scroll_y) - y;
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+bool box_hides_bars(const struct box *box)
+{
+	lwc_string *width = box->style == NULL ? NULL :
+			css_computed_scrollbar_width(box->style);
+
+	return width != NULL && strcmp(lwc_string_data(width), "none") == 0;
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+int box_bar_width(const struct box *box)
+{
+	bool has_bar;
+
+	if (box->style == NULL || box->type == BOX_INLINE ||
+			box->type == BOX_TEXT || box_hides_bars(box))
+		return 0;
+	has_bar = box_overflow_y(box) == CSS_OVERFLOW_SCROLL ||
+			(box->flags & HAS_BAR_Y) != 0;
+	return max(layout_bar(box, RIGHT), has_bar ? SCROLLBAR_WIDTH : 0) +
+			layout_bar(box, LEFT);
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+int box_bar_height(const struct box *box)
+{
+	return box->style != NULL && box->type != BOX_INLINE &&
+			box->type != BOX_TEXT &&
+			(box_overflow_x(box) ==
+			CSS_OVERFLOW_SCROLL ||
+			(box->flags & HAS_BAR_X) != 0) &&
+			box_hides_bars(box) == false ? SCROLLBAR_WIDTH : 0;
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+void box_scroll_limit(const struct box *box, int *x, int *y)
+{
+	*x = *y = 0;
+	if (box->style == NULL || box->parent == NULL)
+		return;
+	if (box_overflow_x(box) != CSS_OVERFLOW_VISIBLE &&
+			box_overflow_x(box) != CSS_OVERFLOW_CLIP)
+		*x = max(0, box->descendant_x1 - box->padding[LEFT] -
+				box->width - box->padding[RIGHT] -
+				box->border[RIGHT].width);
+	if (box_overflow_y(box) != CSS_OVERFLOW_VISIBLE &&
+			box_overflow_y(box) != CSS_OVERFLOW_CLIP)
+		*y = max(0, box->descendant_y1 - box->padding[TOP] -
+				box->height - box->padding[BOTTOM] -
+				box->border[BOTTOM].width);
+}
+
+
+/* exported interface documented in html/box_inspect.h */
+bool box_set_scroll(struct box *box, int x, int y)
+{
+	int most_x, most_y, old_x = box->shift_x, old_y = box->shift_y;
+	int back_x, back_y;
+
+	box_scroll_limit(box, &most_x, &most_y);
+	box_scroll_back(box, &back_x, &back_y);
+	if (box->scroll_x != NULL)
+		scrollbar_set(box->scroll_x, x + back_x, false);
+	else
+		box->shift_x = max(-back_x, min(x, most_x));
+	if (box->scroll_y != NULL)
+		scrollbar_set(box->scroll_y, y + back_y, false);
+	else
+		box->shift_y = max(-back_y, min(y, most_y));
+	return box->shift_x != old_x || box->shift_y != old_y;
+}
+
+
 /* exported interface documented in html/box.h */
 bool box_vscrollbar_present(const struct box * const box)
 {
+	int x, y;
+
+	if (box->scrolls_back) {
+		box_scroll_back(box, &x, &y);
+		if (y > 0)
+			return true;
+	}
 	return box->padding[TOP] +
 		box->height +
 		box->padding[BOTTOM] +
@@ -838,6 +1496,13 @@ bool box_vscrollbar_present(const struct box * const box)
 /* exported interface documented in html/box.h */
 bool box_hscrollbar_present(const struct box * const box)
 {
+	int x, y;
+
+	if (box->scrolls_back) {
+		box_scroll_back(box, &x, &y);
+		if (x > 0)
+			return true;
+	}
 	return box->padding[LEFT] +
 		box->width +
 		box->padding[RIGHT] +

@@ -162,4 +162,26 @@ bool utf8_save_text(const char *utf8_text, const char *path);
  */
 nserror utf8_finalise(void);
 
+/**
+ * Whether a line of text can end between two characters.
+ *
+ * Breaks at spaces are not looked for, the caller does that.
+ *
+ * \param before  last character of the line
+ * \param after   first character of the next line
+ * \return true if the line can be broken there
+ */
+bool utf8_can_break(uint32_t before, uint32_t after);
+
+/**
+ * Find the next place where a line of text can end.
+ *
+ * \param s     text
+ * \param l     length of the text in bytes
+ * \param from  offset where the search starts
+ * \return offset of the first character that is not on the line, this can be
+ *         a space, or l if there is no such place
+ */
+size_t utf8_next_break(const char *s, size_t l, size_t from);
+
 #endif

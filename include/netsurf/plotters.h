@@ -329,6 +329,23 @@ struct plotter_table {
 	nserror (*flush)(
 			const struct redraw_context *ctx);
 
+	/**
+	 * Read pixels that are on the screen.
+	 *
+	 * optional, may be NULL
+	 *
+	 * \param ctx     The current redraw context.
+	 * \param area    Area to read, it must be inside the screen.
+	 * \param pixels  Gets the pixels, red in the lowest byte.
+	 * \param stride  Number of pixels from one row to the next.
+	 * \return NSERROR_OK on success else error code.
+	 */
+	nserror (*read)(
+			const struct redraw_context *ctx,
+			const struct rect *area,
+			uint32_t *pixels,
+			int stride);
+
 	/* flags */
 	/**
 	 * flag to enable knockout rendering.

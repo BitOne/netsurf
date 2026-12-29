@@ -32,6 +32,9 @@
 #ifndef _NETSURF_BITMAP_H_
 #define _NETSURF_BITMAP_H_
 
+#include <stdbool.h>
+#include <stdint.h>
+
 /** Bitmap creation flags. */
 enum gui_bitmap_flags {
 	BITMAP_NONE   = 0,
@@ -122,6 +125,14 @@ bool bitmap_test_opaque(void *bitmap);
 /**
  * Bitmap operations.
  */
+struct redraw_context;
+struct rect;
+struct plot_style_s;
+
+/** Gets a row of pixels, red in the lowest byte and opacity in the highest. */
+typedef void (*bitmap_row)(void *pw, int x, int y, int w,
+		const uint32_t *pixels);
+
 struct gui_bitmap_table {
 	/* Mandatory entries */
 
@@ -206,6 +217,36 @@ struct gui_bitmap_table {
 	 * \param content The content to render.
 	 */
 	nserror (*render)(struct bitmap *bitmap, struct hlcache_handle *content);
+
+	/* Optional entries */
+
+	/**
+	 * Paint into a bitmap.
+	 *
+	 * \param bitmap  The bitmap to paint to.
+	 * \param paint   Function that paints with the context it gets.
+	 * \param pw      Argument for this function.
+	 */
+	void (*paint)(void *bitmap, void (*paint)(
+			const struct redraw_context *ctx, void *pw), void *pw);
+
+	/**
+	 * Find the pixels of a path without painting them.
+	 *
+	 * Optional, may be NULL.
+	 *
+	 * \param style      fill and stroke
+	 * \param p          elements of the path
+	 * \param n          number of elements
+	 * \param transform  matrix for the path
+	 * \param area       area to look at
+	 * \param row        gets the rows that are not empty
+	 * \param pw         argument for it
+	 * \return false without memory
+	 */
+	bool (*path)(const struct plot_style_s *style, const float *p,
+			unsigned int n, const float transform[6],
+			const struct rect *area, bitmap_row row, void *pw);
 };
 
 #endif

@@ -19,6 +19,7 @@
 #include <assert.h>
 #include <string.h>
 #include <strings.h>
+#include <dom/core/script.h>
 
 #include "utils/nsoption.h"
 #include "utils/corestrings.h"
@@ -28,6 +29,10 @@
 #include "netsurf/url_db.h"
 #include "desktop/system_colour.h"
 
+#include "html/events.h"
+#include "html/states.h"
+#include "html/generated.h"
+#include "html/styles.h"
 #include "css/internal.h"
 #include "css/hints.h"
 #include "css/select.h"
@@ -39,6 +44,8 @@ static css_error node_id(void *pw, void *node, lwc_string **id);
 static css_error named_parent_node(void *pw, void *node,
 		const css_qname *qname, void **parent);
 static css_error named_sibling_node(void *pw, void *node,
+		const css_qname *qname, void **sibling);
+static css_error similar_sibling_node(void *pw, void *node,
 		const css_qname *qname, void **sibling);
 static css_error named_generic_sibling_node(void *pw, void *node,
 		const css_qname *qname, void **sibling);
@@ -54,23 +61,25 @@ static css_error node_has_attribute(void *pw, void *node,
 		const css_qname *qname, bool *match);
 static css_error node_has_attribute_equal(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match);
+		css_attribute_letters letters, bool *match);
 static css_error node_has_attribute_dashmatch(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match);
+		css_attribute_letters letters, bool *match);
 static css_error node_has_attribute_includes(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match);
+		css_attribute_letters letters, bool *match);
 static css_error node_has_attribute_prefix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match);
+		css_attribute_letters letters, bool *match);
 static css_error node_has_attribute_suffix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match);
+		css_attribute_letters letters, bool *match);
 static css_error node_has_attribute_substring(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match);
+		css_attribute_letters letters, bool *match);
 static css_error node_is_root(void *pw, void *node, bool *match);
+static css_error node_is_end(void *pw, void *node, bool same_name,
+		bool after, bool *match);
 static css_error node_count_siblings(void *pw, void *node,
 		bool same_name, bool after, int32_t *count);
 static css_error node_is_empty(void *pw, void *node, bool *match);
@@ -84,12 +93,28 @@ static css_error node_is_checked(void *pw, void *node, bool *match);
 static css_error node_is_target(void *pw, void *node, bool *match);
 static css_error node_is_lang(void *pw, void *node,
 		lwc_string *lang, bool *match);
+static css_error node_has_state(void *pw, void *node, lwc_string *name,
+		lwc_string *value, bool *match);
+static css_error node_first_child(void *pw, void *node, void **child);
+static css_error node_next_sibling(void *pw, void *node, void **sibling);
+static void node_asks_has(void *pw, void *node, const void *list,
+		bool beside, bool match);
 static css_error ua_default_for_property(void *pw, uint32_t property,
 		css_hint *hint);
 static css_error set_libcss_node_data(void *pw, void *node,
 		void *libcss_node_data);
 static css_error get_libcss_node_data(void *pw, void *node,
 		void **libcss_node_data);
+static css_error node_container(void *pw, void *node,
+		const css_computed_style **style, css_fixed *width,
+		css_fixed *height);
+static css_error node_shown_parent(void *pw, void *node, void **parent);
+static css_error node_trees(void *pw, void *node, css_tree *trees,
+		uint32_t *count, bool *alone);
+static css_error node_is_part(void *pw, void *node, void *host,
+		lwc_string *names, bool *match);
+static css_error node_attribute(void *pw, void *node, lwc_string *name,
+		lwc_string **value);
 
 /**
  * Selection callback table for libcss
@@ -103,6 +128,7 @@ static css_select_handler selection_handler = {
 	named_ancestor_node,
 	named_parent_node,
 	named_sibling_node,
+	similar_sibling_node,
 	named_generic_sibling_node,
 	parent_node,
 	sibling_node,
@@ -117,6 +143,7 @@ static css_select_handler selection_handler = {
 	node_has_attribute_suffix,
 	node_has_attribute_substring,
 	node_is_root,
+	node_is_end,
 	node_count_siblings,
 	node_is_empty,
 	node_is_link,
@@ -129,6 +156,15 @@ static css_select_handler selection_handler = {
 	node_is_checked,
 	node_is_target,
 	node_is_lang,
+	node_has_state,
+	node_first_child,
+	node_next_sibling,
+	node_asks_has,
+	node_container,
+	node_shown_parent,
+	node_trees,
+	node_is_part,
+	node_attribute,
 	node_presentational_hint,
 	ua_default_for_property,
 	set_libcss_node_data,
@@ -136,7 +172,7 @@ static css_select_handler selection_handler = {
 };
 
 /**
- * Create an inline style
+ * Create a style sheet or an inline style
  *
  * \param data          Source data
  * \param len           Length of data in bytes
@@ -145,8 +181,8 @@ static css_select_handler selection_handler = {
  * \param allow_quirks  True to permit CSS parsing quirks
  * \return Pointer to stylesheet, or NULL on failure.
  */
-css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
-		const char *charset, const char *url, bool allow_quirks)
+static css_stylesheet *create_sheet(bool is_inline, const uint8_t *data,
+		size_t len, const char *charset, const char *url, bool allow_quirks)
 {
 	css_stylesheet_params params;
 	css_stylesheet *sheet;
@@ -158,14 +194,14 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 	params.url = url;
 	params.title = NULL;
 	params.allow_quirks = allow_quirks;
-	params.inline_style = true;
+	params.inline_style = is_inline;
 	params.resolve = nscss_resolve_url;
 	params.resolve_pw = NULL;
 	params.import = NULL;
 	params.import_pw = NULL;
 	params.color = ns_system_colour;
 	params.color_pw = NULL;
-	params.font = NULL;
+	params.font = nscss_system_font;
 	params.font_pw = NULL;
 
 	error = css_stylesheet_create(&params, &sheet);
@@ -189,6 +225,20 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 	}
 
 	return sheet;
+}
+
+/* exported interface documented in css/select.h */
+css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks)
+{
+	return create_sheet(true, data, len, charset, url, allow_quirks);
+}
+
+/* exported interface documented in css/select.h */
+css_stylesheet *nscss_create_sheet(const uint8_t *data, size_t len,
+		const char *charset, const char *url, bool allow_quirks)
+{
+	return create_sheet(false, data, len, charset, url, allow_quirks);
 }
 
 /* Handler for libcss_node_data, stored as libdom node user data */
@@ -262,7 +312,7 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 
 	/* Select style for node */
 	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
-			&selection_handler, ctx, &styles);
+			ctx->parent_style, &selection_handler, ctx, &styles);
 
 	if (error != CSS_OK || styles == NULL) {
 		/* Failed selecting partial style -- bail out */
@@ -291,12 +341,6 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 	for (pseudo_element = CSS_PSEUDO_ELEMENT_NONE + 1;
 			pseudo_element < CSS_PSEUDO_ELEMENT_COUNT;
 			pseudo_element++) {
-
-		if (pseudo_element == CSS_PSEUDO_ELEMENT_FIRST_LETTER ||
-				pseudo_element == CSS_PSEUDO_ELEMENT_FIRST_LINE)
-			/* TODO: Handle first-line and first-letter pseudo
-			 *       element computed style completion */
-			continue;
 
 		if (styles->styles[pseudo_element] == NULL)
 			/* There were no rules concerning this pseudo element */
@@ -518,6 +562,7 @@ css_error named_sibling_node(void *pw, void *node,
 	dom_exception err;
 
 	*sibling = NULL;
+	html_style_asks_siblings(node, true, false);
 
 	/* Find sibling element */
 	err = dom_node_get_previous_sibling(n, &n);
@@ -586,6 +631,7 @@ css_error named_generic_sibling_node(void *pw, void *node,
 	dom_exception err;
 
 	*sibling = NULL;
+	html_style_asks_siblings(node, true, false);
 
 	err = dom_node_get_previous_sibling(n, &n);
 	if (err != DOM_NO_ERR)
@@ -631,6 +677,22 @@ css_error named_generic_sibling_node(void *pw, void *node,
 	return CSS_OK;
 }
 
+/** Callback to get the previous sibling with a name, to look if its style can
+ * be used again. */
+css_error similar_sibling_node(void *pw, void *node,
+		const css_qname *qname, void **sibling)
+{
+	dom_node *n = node;
+
+	do {
+		n = dom_script_previous(n);
+	} while (n != NULL && (dom_script_type(n) != DOM_ELEMENT_NODE ||
+			dom_string_caseless_lwc_isequal(dom_script_name(n),
+			qname->name) == false));
+	*sibling = n;
+	return CSS_OK;
+}
+
 /**
  * Callback to retrieve the parent of a node.
  *
@@ -666,6 +728,7 @@ css_error sibling_node(void *pw, void *node, void **sibling)
 	dom_exception err;
 
 	*sibling = NULL;
+	html_style_asks_siblings(node, true, false);
 
 	/* Find sibling element */
 	err = dom_node_get_previous_sibling(n, &n);
@@ -779,6 +842,7 @@ css_error node_has_class(void *pw, void *node,
 css_error node_has_id(void *pw, void *node,
 		lwc_string *name, bool *match)
 {
+	nscss_select_ctx *ctx = pw;
 	dom_node *n = node;
 	dom_string *attr;
 	dom_exception err;
@@ -791,7 +855,8 @@ css_error node_has_id(void *pw, void *node,
 		return CSS_OK;
 
 	if (attr != NULL) {
-		*match = dom_string_lwc_isequal(attr, name);
+		*match = ctx->quirks ? dom_string_caseless_lwc_isequal(attr,
+				name) : dom_string_lwc_isequal(attr, name);
 
 		dom_string_unref(attr);
 	}
@@ -818,6 +883,10 @@ css_error node_has_attribute(void *pw, void *node,
 	dom_string *name;
 	dom_exception err;
 
+	if (lwc_string_length(qname->name) == 5 && strncasecmp(
+			lwc_string_data(qname->name), "style", 5) == 0)
+		html_style_asks_attribute();
+
 	err = dom_string_create_interned(
 			(const uint8_t *) lwc_string_data(qname->name),
 			lwc_string_length(qname->name), &name);
@@ -835,394 +904,253 @@ css_error node_has_attribute(void *pw, void *node,
 	return CSS_OK;
 }
 
+/** Tell if a name has a capital letter. */
+static bool has_capital(const char *name, size_t length)
+{
+	while (length > 0) {
+		length--;
+		if (name[length] >= 'A' && name[length] <= 'Z')
+			return true;
+	}
+	return false;
+}
+
 /**
- * Callback to determine if a node has an attribute with given name and value.
+ * Get the value of an attribute to compare
  *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param value  Value to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
+ * \param node     DOM node
+ * \param qname    Name of the attribute
+ * \param length   Updated to the length of the value
+ * \return The value, or NULL if there is no attribute
+ */
+static const char *attribute_value(dom_node *node, const css_qname *qname,
+		size_t *length)
+{
+	const char *name = lwc_string_data(qname->name);
+	size_t len = lwc_string_length(qname->name);
+	dom_string *value = dom_script_attribute((dom_element *)node, name,
+			len), *copy = NULL;
+
+	if (value == NULL && has_capital(name, len) && dom_string_create(
+			(const uint8_t *)name, len, &copy) == DOM_NO_ERR) {
+		dom_element_get_attribute(node, copy, &value);
+		dom_string_unref(copy);
+		if (value != NULL)
+			dom_string_unref(value);
+	}
+	if (len == 5 && strncasecmp(name, "style", 5) == 0)
+		html_style_asks_attribute();
+	*length = value != NULL ? dom_string_byte_length(value) : 0;
+	return value != NULL ? dom_string_data(value) : NULL;
+}
+
+/** Callback to get the value of an attribute. */
+static css_error node_attribute(void *pw, void *node, lwc_string *name,
+		lwc_string **value)
+{
+	css_qname qname = { NULL, name };
+	size_t length;
+	const char *text = attribute_value(node, &qname, &length);
+	lwc_string *lower;
+
+	*value = NULL;
+	if (text == NULL && has_capital(lwc_string_data(name),
+			lwc_string_length(name)) && lwc_string_tolower(name,
+			&lower) == lwc_error_ok) {
+		qname.name = lower;
+		if (html_node_is_html(node))
+			text = attribute_value(node, &qname, &length);
+		lwc_string_unref(lower);
+	}
+	if (text != NULL && lwc_intern_string(text, length, value) !=
+			lwc_error_ok)
+		return CSS_NOMEM;
+	return CSS_OK;
+}
+
+/**
+ * Compare a part of the value of an attribute
  *
- * \post \a match will contain true if the node matches and false otherwise.
+ * \param node     DOM node
+ * \param qname    Name of the attribute
+ * \param letters  How letters are compared
+ * \param a        Text in the value
+ * \param b        Text to match
+ * \param n        Length of both
+ * \return True if they are the same
+ */
+static bool same_text(dom_node *node, const css_qname *qname,
+		css_attribute_letters letters, const char *a, const char *b,
+		size_t n)
+{
+	if (strncasecmp(a, b, n) != 0)
+		return false;
+	return letters == CSS_ATTRIBUTE_LETTERS_ANY_CASE ||
+			strncmp(a, b, n) == 0 ||
+			(letters == CSS_ATTRIBUTE_LETTERS_NORMAL &&
+			html_attribute_is_caseless(node,
+			lwc_string_data(qname->name),
+			lwc_string_length(qname->name)));
+}
+
+/**
+ * Callback to determine if a node has an attribute with a given value
+ *
+ * \param pw       HTML document
+ * \param node     DOM node
+ * \param qname    Name to match
+ * \param value    Value to match
+ * \param letters  How letters are compared
+ * \param match    Pointer to location to receive result
+ * \return CSS_OK
  */
 css_error node_has_attribute_equal(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match)
+		css_attribute_letters letters, bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
+	const char *want = lwc_string_data(value), *have;
+	size_t n = lwc_string_length(value), length;
 
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	dom_string_unref(atr_val);
+	have = attribute_value(node, qname, &length);
+	*match = have != NULL && length == n &&
+			same_text(node, qname, letters, have, want, n);
 
 	return CSS_OK;
 }
 
 /**
- * Callback to determine if a node has an attribute with the given name whose
- * value dashmatches that given.
+ * Callback to determine if a node has an attribute that is a value, or that
+ * starts with it and a dash
  *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param value  Value to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
- *
- * \post \a match will contain true if the node matches and false otherwise.
+ * \param pw       HTML document
+ * \param node     DOM node
+ * \param qname    Name to match
+ * \param value    Value to match
+ * \param letters  How letters are compared
+ * \param match    Pointer to location to receive result
+ * \return CSS_OK
  */
 css_error node_has_attribute_dashmatch(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match)
+		css_attribute_letters letters, bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
+	const char *want = lwc_string_data(value), *have;
+	size_t n = lwc_string_length(value), length;
 
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for dashmatch */
-	if (*match == false) {
-		const char *vdata = lwc_string_data(value);
-		const char *data = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-
-		if (len > vlen && data[vlen] == '-' &&
-		    strncasecmp(data, vdata, vlen) == 0) {
-				*match = true;
-		}
-	}
-
-	dom_string_unref(atr_val);
+	have = attribute_value(node, qname, &length);
+	*match = have != NULL && length >= n &&
+			same_text(node, qname, letters, have, want, n) &&
+			(length == n || have[n] == '-');
 
 	return CSS_OK;
 }
 
 /**
- * Callback to determine if a node has an attribute with the given name whose
- * value includes that given.
+ * Callback to determine if a node has an attribute with a given word in it
  *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param value  Value to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
- *
- * \post \a match will contain true if the node matches and false otherwise.
+ * \param pw       HTML document
+ * \param node     DOM node
+ * \param qname    Name to match
+ * \param value    Value to match
+ * \param letters  How letters are compared
+ * \param match    Pointer to location to receive result
+ * \return CSS_OK
  */
 css_error node_has_attribute_includes(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match)
+		css_attribute_letters letters, bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
-	size_t vlen = lwc_string_length(value);
-	const char *p;
-	const char *start;
-	const char *end;
+	const char *want = lwc_string_data(value), *have;
+	size_t n = lwc_string_length(value), length;
 
+	have = attribute_value(node, qname, &length);
 	*match = false;
+	while (n > 0 && length > 0 && *match == false) {
+		size_t word = strcspn(have, " \t\r\n\f");
 
-	if (vlen == 0) {
-		return CSS_OK;
+		*match = word == n && same_text(node, qname, letters,
+				have, want, n);
+		word += word < length;
+		have += word;
+		length -= word;
 	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for match */
-	start = (const char *) dom_string_data(atr_val);
-	end = start + dom_string_byte_length(atr_val);
-
-	for (p = start; p <= end; p++) {
-		if (*p == ' ' || *p == '\0') {
-			if ((size_t) (p - start) == vlen &&
-			    strncasecmp(start,
-					lwc_string_data(value),
-					vlen) == 0) {
-				*match = true;
-				break;
-			}
-
-			start = p + 1;
-		}
-	}
-
-	dom_string_unref(atr_val);
 
 	return CSS_OK;
 }
 
 /**
- * Callback to determine if a node has an attribute with the given name whose
- * value has the prefix given.
+ * Callback to determine if a node has an attribute that starts with a value
  *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param value  Value to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
- *
- * \post \a match will contain true if the node matches and false otherwise.
+ * \param pw       HTML document
+ * \param node     DOM node
+ * \param qname    Name to match
+ * \param value    Value to match
+ * \param letters  How letters are compared
+ * \param match    Pointer to location to receive result
+ * \return CSS_OK
  */
 css_error node_has_attribute_prefix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match)
+		css_attribute_letters letters, bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
+	const char *want = lwc_string_data(value), *have;
+	size_t n = lwc_string_length(value), length;
 
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
-		const char *data = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-
-		if ((len >= vlen) &&
-		    (strncasecmp(data, lwc_string_data(value), vlen) == 0)) {
-			*match = true;
-		}
-	}
-
-	dom_string_unref(atr_val);
+	have = attribute_value(node, qname, &length);
+	*match = n > 0 && length >= n &&
+			same_text(node, qname, letters, have, want, n);
 
 	return CSS_OK;
 }
 
 /**
- * Callback to determine if a node has an attribute with the given name whose
- * value has the suffix given.
+ * Callback to determine if a node has an attribute that ends with a value
  *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param value  Value to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
- *
- * \post \a match will contain true if the node matches and false otherwise.
+ * \param pw       HTML document
+ * \param node     DOM node
+ * \param qname    Name to match
+ * \param value    Value to match
+ * \param letters  How letters are compared
+ * \param match    Pointer to location to receive result
+ * \return CSS_OK
  */
 css_error node_has_attribute_suffix(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match)
+		css_attribute_letters letters, bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
+	const char *want = lwc_string_data(value), *have;
+	size_t n = lwc_string_length(value), length;
 
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
-		const char *data = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-
-		const char *start = (char *) data + len - vlen;
-
-		if ((len >= vlen) &&
-		    (strncasecmp(start, lwc_string_data(value), vlen) == 0)) {
-			*match = true;
-		}
-
-
-	}
-
-	dom_string_unref(atr_val);
+	have = attribute_value(node, qname, &length);
+	*match = n > 0 && length >= n &&
+			same_text(node, qname, letters, have + length - n,
+			want, n);
 
 	return CSS_OK;
 }
 
 /**
- * Callback to determine if a node has an attribute with the given name whose
- * value contains the substring given.
+ * Callback to determine if a node has an attribute that contains a value
  *
- * \param pw     HTML document
- * \param node   DOM node
- * \param qname  Name to match
- * \param value  Value to match
- * \param match  Pointer to location to receive result
- * \return CSS_OK on success,
- *         CSS_NOMEM on memory exhaustion.
- *
- * \post \a match will contain true if the node matches and false otherwise.
+ * \param pw       HTML document
+ * \param node     DOM node
+ * \param qname    Name to match
+ * \param value    Value to match
+ * \param letters  How letters are compared
+ * \param match    Pointer to location to receive result
+ * \return CSS_OK
  */
 css_error node_has_attribute_substring(void *pw, void *node,
 		const css_qname *qname, lwc_string *value,
-		bool *match)
+		css_attribute_letters letters, bool *match)
 {
-	dom_node *n = node;
-	dom_string *name;
-	dom_string *atr_val;
-	dom_exception err;
+	const char *want = lwc_string_data(value), *have;
+	size_t n = lwc_string_length(value), length;
 
-	size_t vlen = lwc_string_length(value);
-
-	if (vlen == 0) {
-		*match = false;
-		return CSS_OK;
-	}
-
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
-	if (err != DOM_NO_ERR)
-		return CSS_NOMEM;
-
-	err = dom_element_get_attribute(n, name, &atr_val);
-	if ((err != DOM_NO_ERR) || (atr_val == NULL)) {
-		dom_string_unref(name);
-		*match = false;
-		return CSS_OK;
-	}
-
-	dom_string_unref(name);
-
-	/* check for exact match */
-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
-
-	/* check for prefix match */
-	if (*match == false) {
-		const char *vdata = lwc_string_data(value);
-		const char *start = (const char *) dom_string_data(atr_val);
-		size_t len = dom_string_byte_length(atr_val);
-		const char *last_start = start + len - vlen;
-
-		if (len >= vlen) {
-			while (start <= last_start) {
-				if (strncasecmp(start, vdata,
-						vlen) == 0) {
-					*match = true;
-					break;
-				}
-
-				start++;
-			}
-		}
-	}
-
-	dom_string_unref(atr_val);
+	have = attribute_value(node, qname, &length);
+	*match = false;
+	for (; n > 0 && length >= n && *match == false; have++, length--)
+		*match = same_text(node, qname, letters, have, want, n);
 
 	return CSS_OK;
 }
@@ -1268,44 +1196,48 @@ css_error node_is_root(void *pw, void *node, bool *match)
 	return CSS_OK;
 }
 
-static int
-node_count_siblings_check(dom_node *node,
-			  bool check_name,
-			  dom_string *name)
+/** Tell if two elements have the same name and namespace. */
+static bool same_type(dom_node *a, dom_node *b)
 {
-	dom_node_type type;
-	int ret = 0;
-	dom_exception exc;
+	dom_string *x = dom_script_name(a), *y = dom_script_name(b);
+	dom_string *s = dom_script_namespace(a), *t = dom_script_namespace(b);
 
-	if (node == NULL)
-		return 0;
-
-	exc = dom_node_get_node_type(node, &type);
-	if ((exc != DOM_NO_ERR) || (type != DOM_ELEMENT_NODE)) {
-		return 0;
-	}
-
-	if (check_name) {
-		dom_string *node_name = NULL;
-		exc = dom_node_get_node_name(node, &node_name);
-
-		if ((exc == DOM_NO_ERR) && (node_name != NULL)) {
-
-			if (dom_string_caseless_isequal(name,
-							node_name)) {
-				ret = 1;
-			}
-			dom_string_unref(node_name);
-		}
-	} else {
-		ret = 1;
-	}
-
-	return ret;
+	return x != NULL && y != NULL && (x == y ||
+			dom_string_caseless_isequal(x, y)) && (s == t ||
+			(s != NULL && t != NULL && dom_string_isequal(s, t)));
 }
+
+/** Callback to tell if a node has no sibling on one side. */
+css_error node_is_end(void *pw, void *n, bool same_name, bool after,
+		bool *match)
+{
+	dom_node *node = n;
+
+	if (same_name)
+		html_style_asks_siblings(node, after == false, after);
+	else
+		html_style_asks_end(node, after);
+	do {
+		node = after ? dom_script_next(node) :
+				dom_script_previous(node);
+	} while (node != NULL && (dom_script_type(node) != DOM_ELEMENT_NODE ||
+			(same_name && same_type(n, node) == false)));
+	*match = node == NULL;
+	return CSS_OK;
+}
+
+/** The last answer of node_count_siblings() for one kind of question */
+struct sibling_count {
+	dom_node *node;
+	uint32_t time; /**< of the tree */
+	int32_t count;
+};
 
 /**
  * Callback to count a node's siblings.
+ *
+ * Styles are mostly made in the order of the document, so the count starts from
+ * the last answer if that was for a node before this one.
  *
  * \param pw         HTML document
  * \param n          DOM node
@@ -1319,53 +1251,35 @@ node_count_siblings_check(dom_node *node,
 css_error node_count_siblings(void *pw, void *n, bool same_name,
 		bool after, int32_t *count)
 {
-	int32_t cnt = 0;
-	dom_exception exc;
-	dom_string *node_name = NULL;
+	static struct sibling_count last[2][2];
+	struct sibling_count *l = &last[same_name][after];
+	const uint32_t time = dom_script_tree_time();
+	dom_node *node = n;
+	int32_t cnt = 0, steps = 0;
 
-	if (same_name) {
-		dom_node *node = n;
-		exc = dom_node_get_node_name(node, &node_name);
-		if ((exc != DOM_NO_ERR) || (node_name == NULL)) {
-			return CSS_NOMEM;
-		}
+	html_style_asks_siblings(node, after == false, after);
+	while (node != NULL && (l->time != time || node != l->node ||
+			(same_name && same_type(n, node) == false)) &&
+			(after == false || steps < 8)) {
+		node = dom_script_previous(node);
+		cnt += node != NULL && dom_script_type(node) ==
+				DOM_ELEMENT_NODE && (same_name == false ||
+				same_type(n, node));
+		steps++;
 	}
-
-	if (after) {
-		dom_node *node = dom_node_ref(n);
-		dom_node *next;
-
-		do {
-			exc = dom_node_get_next_sibling(node, &next);
-			if ((exc != DOM_NO_ERR))
-				break;
-
-			dom_node_unref(node);
-			node = next;
-
-			cnt += node_count_siblings_check(node, same_name, node_name);
-		} while (node != NULL);
-	} else {
-		dom_node *node = dom_node_ref(n);
-		dom_node *next;
-
-		do {
-			exc = dom_node_get_previous_sibling(node, &next);
-			if ((exc != DOM_NO_ERR))
-				break;
-
-			dom_node_unref(node);
-			node = next;
-
-			cnt += node_count_siblings_check(node, same_name, node_name);
-
-		} while (node != NULL);
+	if (node != NULL && node == l->node && l->time == time) {
+		cnt = after ? l->count - cnt : l->count + cnt;
+	} else if (after) {
+		cnt = 0;
+		for (node = dom_script_next(n); node != NULL;
+				node = dom_script_next(node))
+			cnt += dom_script_type(node) == DOM_ELEMENT_NODE &&
+					(same_name == false ||
+					same_type(n, node));
 	}
-
-	if (node_name != NULL) {
-		dom_string_unref(node_name);
-	}
-
+	l->node = n;
+	l->time = time;
+	l->count = cnt;
 	*count = cnt;
 	return CSS_OK;
 }
@@ -1384,8 +1298,10 @@ css_error node_is_empty(void *pw, void *node, bool *match)
 {
 	dom_node *n = node, *next;
 	dom_exception err;
+	uint32_t length = 0;
 
 	*match = true;
+	html_style_asks_content(node);
 
 	err = dom_node_get_first_child(n, &n);
 	if (err != DOM_NO_ERR) {
@@ -1400,8 +1316,10 @@ css_error node_is_empty(void *pw, void *node, bool *match)
 			return CSS_BADPARM;
 		}
 
-		if (ntype == DOM_ELEMENT_NODE ||
-		    ntype == DOM_TEXT_NODE) {
+		if (ntype == DOM_TEXT_NODE || ntype == DOM_CDATA_SECTION_NODE)
+			dom_characterdata_get_length(
+					(dom_characterdata *)n, &length);
+		if (ntype == DOM_ELEMENT_NODE || length > 0) {
 			*match = false;
 			dom_node_unref(n);
 			break;
@@ -1539,9 +1457,7 @@ css_error node_is_visited(void *pw, void *node, bool *match)
  */
 css_error node_is_hover(void *pw, void *node, bool *match)
 {
-	/** \todo Support hovering */
-
-	*match = false;
+	*match = html_node_is_hover(node, true);
 
 	return CSS_OK;
 }
@@ -1577,11 +1493,46 @@ css_error node_is_active(void *pw, void *node, bool *match)
  */
 css_error node_is_focus(void *pw, void *node, bool *match)
 {
-	/** \todo Support focussed nodes */
-
-	*match = false;
+	*match = html_node_is_focus(node, true);
 
 	return CSS_OK;
+}
+
+/** Tell if a node is an element. */
+static bool is_element(dom_node *n)
+{
+	dom_node_type type;
+
+	return dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+			type == DOM_ELEMENT_NODE;
+}
+
+/** Tell if a control is on. */
+static bool is_checked(dom_node *n)
+{
+	dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	dom_string *type = NULL;
+	bool on = false;
+
+	if (is_element(n) == false)
+		return false;
+	dom_html_element_get_tag_type(n, &tag);
+	if (tag == DOM_HTML_ELEMENT_TYPE_OPTION) {
+		dom_html_option_element_get_selected(
+				(dom_html_option_element *)n, &on);
+	} else if (tag == DOM_HTML_ELEMENT_TYPE_INPUT) {
+		dom_html_input_element_get_type((dom_html_input_element *)n,
+				&type);
+		if (type != NULL && (dom_string_caseless_lwc_isequal(type,
+				corestring_lwc_checkbox) ||
+				dom_string_caseless_lwc_isequal(type,
+				corestring_lwc_radio)))
+			dom_html_input_element_get_checked(
+					(dom_html_input_element *)n, &on);
+		if (type != NULL)
+			dom_string_unref(type);
+	}
+	return on;
 }
 
 /**
@@ -1596,9 +1547,8 @@ css_error node_is_focus(void *pw, void *node, bool *match)
  */
 css_error node_is_enabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support enabled nodes */
-
-	*match = false;
+	*match = html_node_can_be_disabled(node) &&
+			html_node_is_disabled(node) == false;
 
 	return CSS_OK;
 }
@@ -1615,9 +1565,7 @@ css_error node_is_enabled(void *pw, void *node, bool *match)
  */
 css_error node_is_disabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support disabled nodes */
-
-	*match = false;
+	*match = html_node_is_disabled(node);
 
 	return CSS_OK;
 }
@@ -1634,9 +1582,8 @@ css_error node_is_disabled(void *pw, void *node, bool *match)
  */
 css_error node_is_checked(void *pw, void *node, bool *match)
 {
-	/** \todo Support checked nodes */
-
-	*match = false;
+	html_style_asks_siblings(node, true, true);
+	*match = is_checked(node);
 
 	return CSS_OK;
 }
@@ -1674,10 +1621,235 @@ css_error node_is_target(void *pw, void *node, bool *match)
 css_error node_is_lang(void *pw, void *node,
 		lwc_string *lang, bool *match)
 {
-	/** \todo Support languages */
+	*match = html_node_has_language(node, lwc_string_data(lang),
+			lwc_string_length(lang));
 
-	*match = false;
+	return CSS_OK;
+}
 
+/** Callback to test the pseudo classes that libcss knows by name only. */
+css_error node_has_state(void *pw, void *node, lwc_string *name,
+		lwc_string *value, bool *match)
+{
+	int state = html_state_find(lwc_string_data(name),
+			lwc_string_length(name));
+
+	if (html_state_asks_around(state)) {
+		html_style_asks_content(node);
+		html_style_asks_siblings(node, true, true);
+	}
+	*match = html_node_has_state(node, state, value != NULL ?
+			lwc_string_data(value) : NULL, value != NULL ?
+			lwc_string_length(value) : 0, true);
+
+	return CSS_OK;
+}
+
+/** Skip nodes that are not elements. */
+static dom_node *element_from(dom_node *node)
+{
+	while (node != NULL && dom_script_type(node) != DOM_ELEMENT_NODE)
+		node = dom_script_next(node);
+	return node;
+}
+
+/** Callback to get the first child that is an element. */
+css_error node_first_child(void *pw, void *node, void **child)
+{
+	*child = element_from(dom_script_first(node));
+
+	return CSS_OK;
+}
+
+/** Callback to get the next sibling that is an element. */
+css_error node_next_sibling(void *pw, void *node, void **sibling)
+{
+	html_style_asks_siblings(node, false, true);
+	*sibling = element_from(dom_script_next(node));
+
+	return CSS_OK;
+}
+
+/** Callback to get the parent in the tree that is shown. */
+css_error node_shown_parent(void *pw, void *node, void **parent)
+{
+	dom_node *n = dom_script_shown_parent(node);
+
+	*parent = n != NULL && is_element(n) ? n : NULL;
+
+	return CSS_OK;
+}
+
+/** Get an attribute that shadow trees use, or NULL. */
+static dom_string *tree_attribute(dom_node *node, const char *name)
+{
+	return dom_script_attribute((dom_element *)node, name, strlen(name));
+}
+
+/** Get the element of the shadow root that a node is in, or NULL. */
+static dom_node *host_around(dom_node *node)
+{
+	return dom_script_host(dom_script_root(node));
+}
+
+/** Add a tree to the ones whose rules can apply to an element. */
+static void add_tree(css_tree *trees, uint32_t *count, dom_node *root,
+		void *through, css_tree_relation relation)
+{
+	css_tree *tree = &trees[*count];
+
+	if (*count == CSS_MAX_TREES)
+		return;
+	tree->host = dom_script_host(root);
+	tree->root = tree->host != NULL ? root : NULL;
+	tree->through = through;
+	tree->relation = relation;
+	(*count)++;
+}
+
+/** Callback to get the trees whose rules can apply to an element. */
+css_error node_trees(void *pw, void *node, css_tree *trees, uint32_t *count,
+		bool *alone)
+{
+	dom_node *hosts[CSS_MAX_TREES - 1], *host = NULL, *slot, *parent;
+	uint32_t depth = 0;
+
+	*count = 0;
+	*alone = false;
+	if (dom_script_has_shadows() == false) {
+		memset(trees, 0, sizeof(*trees));
+		trees->relation = CSS_TREE_OWN;
+		*count = 1;
+		return CSS_OK;
+	}
+	if (tree_attribute(node, "part") != NULL)
+		host = host_around(node);
+	while (host != NULL && depth < CSS_MAX_TREES - 1) {
+		hosts[depth++] = host;
+		host = tree_attribute(host, "exportparts") == NULL ? NULL :
+				host_around(host);
+	}
+	*alone = depth > 0;
+	while (depth-- > 0)
+		add_tree(trees, count, dom_script_root(hosts[depth]),
+				hosts[depth], CSS_TREE_PART);
+	add_tree(trees, count, dom_script_root(node), NULL, CSS_TREE_OWN);
+	for (slot = dom_script_is_slot(node) ? NULL : dom_script_slot(node);
+			slot != NULL; slot = dom_script_slot(slot)) {
+		add_tree(trees, count, dom_script_root(slot), slot,
+				CSS_TREE_SLOTTED);
+		*alone = true;
+	}
+	if (dom_script_shadow(node) != NULL) {
+		add_tree(trees, count, dom_script_shadow(node), NULL,
+				CSS_TREE_HOST);
+		*alone = true;
+	}
+	parent = dom_script_parent(node);
+	*alone |= parent != NULL && dom_script_host(parent) != NULL;
+
+	return CSS_OK;
+}
+
+/** Tell if a list of words has a word. */
+static bool has_word(dom_string *list, const char *word, size_t length)
+{
+	const char *s = list == NULL ? "" : dom_string_data(list);
+	size_t n;
+
+	while (*(s += strspn(s, " \t\r\n\f")) != '\0') {
+		n = strcspn(s, " \t\r\n\f");
+		if (n == length && memcmp(s, word, n) == 0)
+			return true;
+		s += n;
+	}
+	return false;
+}
+
+/** Tell if an element is a part with a name, seen from outside an element. */
+static bool is_part(dom_node *node, dom_node *host, const char *name,
+		size_t length)
+{
+	dom_node *inner = host_around(node), *outer;
+	dom_string *exports;
+	const char *s, *end, *colon, *to;
+
+	if (inner == host)
+		return has_word(tree_attribute(node, "part"), name, length);
+	while (inner != NULL && (outer = host_around(inner)) != host)
+		inner = outer;
+	exports = inner == NULL ? NULL : tree_attribute(inner, "exportparts");
+	if (exports == NULL)
+		return false;
+	for (s = dom_string_data(exports); *s != '\0'; s = end +
+			(*end == ',')) {
+		s += strspn(s, " \t\r\n\f");
+		end = s + strcspn(s, ",");
+		colon = memchr(s, ':', end - s);
+		to = colon == NULL ? s : colon + 1;
+		to += strspn(to, " \t\r\n\f");
+		if (strncmp(to, name, length) == 0 &&
+				strcspn(to, " \t\r\n\f,:") == length &&
+				is_part(node, inner, s,
+				strcspn(s, " \t\r\n\f,:")))
+			return true;
+	}
+	return false;
+}
+
+/** Callback to tell if an element is a part with some names. */
+css_error node_is_part(void *pw, void *node, void *host, lwc_string *names,
+		bool *match)
+{
+	const char *s = lwc_string_data(names);
+	const char *end = s + lwc_string_length(names), *comma;
+
+	*match = true;
+	for (; s < end && *match; s = comma + 1) {
+		comma = memchr(s, ',', end - s);
+		if (comma == NULL)
+			comma = end;
+		*match = is_part(node, host, s, comma - s);
+	}
+
+	return CSS_OK;
+}
+
+/** Callback to note that a style depends on what is in and after a node. */
+void node_asks_has(void *pw, void *node, const void *list, bool beside,
+		bool match)
+{
+	const nscss_select_ctx *ctx = pw;
+
+	html_style_asks_has(node, ctx->ctx, list, beside, match);
+}
+
+/* exported function documented in css/select.h */
+bool nscss_has(nscss_select_ctx *ctx, dom_node *n, const void *list,
+		const css_media *media)
+{
+	bool match = false;
+
+	css_select_has(ctx->ctx, n, list, media, &selection_handler, ctx,
+			&match);
+	return match;
+}
+
+/**
+ * Callback to get what \@container rules can ask about an element.
+ *
+ * \param pw      HTML document
+ * \param node    DOM node
+ * \param style   Updated to its style, or NULL
+ * \param width   Updated to the width of its content
+ * \param height  Updated to the height of its content
+ * \return CSS_OK
+ */
+static css_error node_container(void *pw, void *node,
+		const css_computed_style **style, css_fixed *width,
+		css_fixed *height)
+{
+	*style = html_container_style(node, width, height);
 	return CSS_OK;
 }
 
@@ -1715,9 +1887,8 @@ css_error ua_default_for_property(void *pw, uint32_t property, css_hint *hint)
 			break;
 		}
 	} else if (property == CSS_PROP_QUOTES) {
-		/** \todo Not exactly useful :) */
 		hint->data.strings = NULL;
-		hint->status = CSS_QUOTES_NONE;
+		hint->status = CSS_QUOTES_AUTO;
 	} else if (property == CSS_PROP_VOICE_FAMILY) {
 		/** \todo Fix this when we have voice-family done */
 		hint->data.strings = NULL;
@@ -1744,7 +1915,9 @@ css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
 		return CSS_NOMEM;
 	}
 
-	assert(old_node_data == NULL);
+	if (old_node_data != NULL && old_node_data != libcss_node_data)
+		css_libcss_node_data_handler(&selection_handler,
+				CSS_NODE_DELETED, NULL, n, NULL, old_node_data);
 
 	return CSS_OK;
 }

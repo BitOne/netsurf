@@ -83,6 +83,7 @@ struct form_control {
 	char *name;			/**< Control name */
 	char *value;			/**< Current value of control */
 	char *initial_value;		/**< Initial value of control */
+	char *hint;			/**< Text of the placeholder */
 	char *last_synced_value;        /**< The last value sync'd to the DOM */
 	bool disabled;			/**< Whether control is disabled */
 
@@ -200,10 +201,13 @@ struct form_control *form_new_control(void *node, form_control_type type);
 void form_add_control(struct form *form, struct form_control *control);
 
 
+/** Remove the options of a select control. */
+void form_clear_options(struct form_control *control);
+
 /**
  * Free a struct form_control.
  *
- * \param  control  structure to free
+ * \param control structure to free
  */
 void form_free_control(struct form_control *control);
 

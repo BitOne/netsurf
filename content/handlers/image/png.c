@@ -35,6 +35,7 @@
 #include "desktop/bitmap.h"
 
 #include "image/image_cache.h"
+#include "image/orientation.h"
 #include "image/png.h"
 
 /* accommodate for old versions of libpng (beware security holes!) */
@@ -547,13 +548,18 @@ png_cache_convert_error:
 		guit->bitmap->modified((void *)bitmap);
 	}
 
-	return (struct bitmap *)bitmap;
+	return orientation_apply((struct bitmap *) bitmap,
+			orientation_of_png(png_cache_read_data.data,
+			png_cache_read_data.size));
 }
 
 static bool nspng_convert(struct content *c)
 {
 	nspng_content *png_c = (nspng_content *) c;
+	const uint8_t *data;
+	size_t size;
 	char *title;
+	int orientation, width;
 
 	assert(png_c->png != NULL);
 	assert(png_c->info != NULL);
@@ -578,6 +584,15 @@ static bool nspng_convert(struct content *c)
 			.pma = opaque ? bitmap_fmt.pma : false,
 		});
 		guit->bitmap->modified(png_c->bitmap);
+	}
+
+	data = content__get_source_data(c, &size);
+	orientation = data == NULL ? 1 : orientation_of_png(data, size);
+	png_c->bitmap = orientation_apply(png_c->bitmap, orientation);
+	if (orientation_swaps(orientation)) {
+		width = c->width;
+		c->width = c->height;
+		c->height = width;
 	}
 
 	image_cache_add(c, png_c->bitmap, png_cache_convert);

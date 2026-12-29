@@ -12,3 +12,7 @@ table {
 	font-variant: normal;
 	font-weight: normal;
 }
+
+input, textarea {
+	box-sizing: border-box;
+}

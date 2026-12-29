@@ -123,6 +123,24 @@ content_type content_get_type(struct hlcache_handle *h);
  */
 int content_get_width(struct hlcache_handle *h);
 
+/**
+ * Get the shape of a picture that has no size of its own.
+ *
+ * \param h handle to the content
+ * \return width divided by height, 0 if the picture has a size, negative if it
+ *         has no shape
+ */
+float content_get_shape(struct hlcache_handle *h);
+
+/**
+ * Get the shape that a picture keeps if one side of it changes.
+ *
+ * \param h handle to the content
+ * \return width divided by height, 0 if its size gives the shape, negative if
+ *         it does not keep a shape
+ */
+float content_get_ratio(struct hlcache_handle *h);
+
 
 /**
  * Retrieve height of content

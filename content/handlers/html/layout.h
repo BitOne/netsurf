@@ -42,4 +42,7 @@ struct gui_layout_table;
  */
 bool layout_document(struct html_content *content, int width, int height);
 
+/** Forget the remembered layouts of a box whose content changed. */
+void layout_forget(struct box *box);
+
 #endif

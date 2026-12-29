@@ -25,6 +25,7 @@
 #define NETSURF_HTML_TEXTSELECTION_H
 
 struct content;
+struct html_content;
 struct selection;
 
 nserror html_textselection_redraw(struct content *c, unsigned start_idx, unsigned end_idx);
@@ -39,5 +40,10 @@ nserror html_textselection_copy(struct content *c, unsigned start_idx, unsigned 
  * \return NSERROR_OK and \a end_idx updated else error code
  */
 nserror html_textselection_get_end(struct content *c, unsigned *end_idx);
+
+/**
+ * Give the texts their places for a selection if the layout is newer.
+ */
+void html_need_labels(struct html_content *c);
 
 #endif

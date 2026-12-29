@@ -46,6 +46,18 @@ void html_css_fini(void);
 nserror html_css_new_selection_context(struct html_content *c, css_select_ctx **select_ctx);
 
 /**
+ * Change the selection context for shadow trees that got their style sheets
+ * or lost them. Only the elements in these trees get new styles.
+ *
+ * \param c  HTML content with a selection context
+ * \return false if other sheets changed too and a new context is needed
+ */
+bool html_css_update_trees(struct html_content *c);
+
+/** Free the list of the sheets in the selection context. */
+void html_css_forget_used(struct html_content *c);
+
+/**
  * Initialise core stylesheets for a content
  *
  * \param c content structure to update
@@ -105,5 +117,53 @@ bool html_css_process_style(struct html_content *htmlc, dom_node *node);
 bool html_css_update_style(struct html_content *htmlc, dom_node *node);
 
 
+
+/** Test if a script of the parser has to wait for style sheets. */
+bool html_css_blocks_scripts(struct html_content *c);
+
+/** Test if elements still wait for the events of their style sheets. */
+bool html_css_events_waiting(struct html_content *c);
+
+/** Look again at a link element after a change of its attributes. */
+void html_css_update_link(struct html_content *htmlc, dom_node *node);
+
+/** Get the number of the last load of an element's sheet, or 0. */
+unsigned int html_css_sheet_serial(struct html_content *c, dom_node *node);
+
+/**
+ * Get the source text of the sheet of a link, or of a sheet that it imports.
+ *
+ * \param c      The HTML content
+ * \param node   Link or style element
+ * \param path   Index of the import to follow in each sheet
+ * \param depth  Number of imports to follow
+ * \param size   Updated to the length of the text
+ * \param url    Updated to the address of the sheet
+ * \return the text, or NULL if the sheet is not there
+ */
+const char *html_css_sheet_text(struct html_content *c, dom_node *node,
+		const unsigned int *path, unsigned int depth, size_t *size,
+		const char **url);
+
+/**
+ * Give a sheet of a script to a document or a shadow root.
+ *
+ * \param c      content that has the tree
+ * \param root   shadow root, or NULL for the document
+ * \param index  place in the list of the tree
+ * \param id     number of this text, or 0 to end the list at the place
+ * \param text   the style sheet, or NULL if it may be known
+ * \param size   length of the text
+ * \return false if there is no text and the sheet is not known
+ */
+bool html_css_adopt_sheet(struct html_content *c, struct dom_node *root,
+		unsigned int index, unsigned int id, const char *text,
+		size_t size);
+
+/** Parse the changed style elements now. */
+void html_css_refresh_styles(struct html_content *c);
+
+/** Free the style sheets that no selection context uses any more. */
+void html_css_free_old_sheets(struct html_content *c);
 
 #endif

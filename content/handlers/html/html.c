@@ -50,6 +50,7 @@
 #include "content/hlcache.h"
 #include "content/content_factory.h"
 #include "content/textsearch.h"
+#include "desktop/frames.h"
 #include "desktop/selection.h"
 #include "desktop/scrollbar.h"
 #include "desktop/textarea.h"
@@ -57,11 +58,27 @@
 #include "javascript/js.h"
 #include "desktop/gui_internal.h"
 
+#include "html/styles.h"
+#include "html/events.h"
 #include "html/html.h"
 #include "html/private.h"
+#include "html/xml.h"
+#include "html/filter.h"
 #include "html/dom_event.h"
 #include "html/css.h"
 #include "html/object.h"
+#include "html/image_source.h"
+#include "html/lazy_image.h"
+#include "html/scroll_event.h"
+#include "html/text_place.h"
+#include "html/media.h"
+#include "html/loose_image.h"
+#include "html/rebuild.h"
+#include "html/animation.h"
+#include "html/layers.h"
+#include "html/transform.h"
+#include "html/font.h"
+#include "html/fonts.h"
 #include "html/html_save.h"
 #include "html/interaction.h"
 #include "html/box.h"
@@ -82,6 +99,9 @@
 
 static const char *html_types[] = {
 	"application/xhtml+xml",
+	"application/xml",
+	"text/xml",
+	HTML_SVG_TYPE,
 	"text/html"
 };
 
@@ -273,7 +293,9 @@ static void html_box_convert_done(html_content *c, bool success)
 	dom_hubbub_parser_destroy(c->parser);
 	c->parser = NULL;
 
+	html_scan_document(c);
 	content_set_ready(&c->base);
+	html_fonts_await(c);
 
 	html_proceed_to_done(c);
 
@@ -287,7 +309,7 @@ html_proceed_to_done(html_content *html)
 	switch (content__get_status(&html->base)) {
 	case CONTENT_STATUS_READY:
 		if (html->base.active == 0) {
-			content_set_done(&html->base);
+			html_set_done(html);
 			return NSERROR_OK;
 		}
 		break;
@@ -303,7 +325,30 @@ html_proceed_to_done(html_content *html)
 }
 
 
-static void html_get_dimensions(html_content *htmlc)
+/** Get the width of the scroll bar of a window, it is not in the size of the
+ * page but media queries count it. */
+static css_fixed window_bar(html_content *c)
+{
+	return c->page != NULL ? 0 : css_unit_device2css_px(INTTOFIX(
+			browser_window_bar_size(c->bw)), nscss_screen_dpi);
+}
+
+/**
+ * Get the width that media queries see. Many pages have their layout for phones
+ * below 768 pixels, so this is the most when the user asks for mobile sites.
+ *
+ * \param width  width of the page without the scroll bar
+ */
+static css_fixed media_width_of(html_content *c, css_fixed width)
+{
+	css_fixed whole = width + window_bar(c);
+
+	return nsoption_bool(mobile_sites) && whole > INTTOFIX(767) ?
+			INTTOFIX(767) : whole;
+}
+
+
+void html_get_dimensions(html_content *htmlc)
 {
 	css_fixed device_dpi = nscss_screen_dpi;
 	unsigned f_size;
@@ -317,17 +362,22 @@ static void html_get_dimensions(html_content *htmlc)
 		},
 	};
 
+	css_fixed old_width = htmlc->media.width;
+	css_fixed old_height = htmlc->media.height;
+
 	content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS, &msg_data);
 
 
 	w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
 	h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
 
-	htmlc->media.width  = w;
+	htmlc->media.width  = media_width_of(htmlc, w);
 	htmlc->media.height = h;
 	htmlc->unit_len_ctx.viewport_width  = w;
 	htmlc->unit_len_ctx.viewport_height = h;
 	htmlc->unit_len_ctx.device_dpi = device_dpi;
+	htmlc->unit_len_ctx.pw = &htmlc->unit_len_ctx;
+	htmlc->unit_len_ctx.measure = font_measure_unit;
 
 	/** \todo Change nsoption font sizes to px. */
 	f_size = FDIV(FMUL(F_96, FDIV(INTTOFIX(nsoption_int(font_size)), F_10)), F_72);
@@ -335,6 +385,11 @@ static void html_get_dimensions(html_content *htmlc)
 
 	htmlc->unit_len_ctx.font_size_default = f_size;
 	htmlc->unit_len_ctx.font_size_minimum = f_min;
+
+	if (htmlc->media.width != old_width || htmlc->media.height != old_height) {
+		html_styles_changed(htmlc, NULL);
+		htmlc->drop_boxes = true;
+	}
 }
 
 /* exported function documented in html/html_internal.h */
@@ -352,21 +407,20 @@ void html_finish_conversion(html_content *htmlc)
 		return;
 	}
 
-	/* If we already have a selection context, then we have already
-	 * "finished" conversion.  We can get here twice if e.g. some JS
-	 * adds a new stylesheet, and the stylesheet gets added after
-	 * the HTML content is initially finished.
-	 *
-	 * If we didn't do this, the HTML content would try to rebuild the
-	 * box tree for the html content when this new stylesheet is ready.
-	 * NetSurf has no concept of dynamically changing documents, so this
-	 * would break badly.
-	 */
+	html_drop_early_layout(htmlc);
+
+	/* A style sheet that arrives later changes the finished page. */
 	if (htmlc->select_ctx != NULL) {
-		NSLOG(netsurf, INFO,
-				"Ignoring style change: NS layout is static.");
+		htmlc->sheets_dirty = htmlc->sheets_replaced = true;
+		htmlc->drop_boxes = true;
+		html_dirty(htmlc);
+		html_proceed_to_done(htmlc);
 		return;
 	}
+
+	js_flush_sheets(htmlc->jsthread);
+	html_scan_document(htmlc);
+	htmlc->sheets_dirty = false;
 
 	/* create new css selection context */
 	error = html_css_new_selection_context(htmlc, &htmlc->select_ctx);
@@ -377,12 +431,9 @@ void html_finish_conversion(html_content *htmlc)
 	}
 
 
-	/* fire a simple event named load at the Document's Window
-	 * object, but with its target set to the Document object (and
-	 * the currentTarget set to the Window object)
-	 */
 	if (htmlc->jsthread != NULL) {
-		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
+		js_fire_event(htmlc->jsthread, "DOMContentLoaded",
+				htmlc->document, NULL);
 	}
 
 	/* convert dom tree to box tree */
@@ -463,6 +514,8 @@ html_create_html_data(html_content *c, const http_parameter *params)
 
 	c->parser = NULL;
 	c->parse_completed = false;
+	c->xml = html_is_xml_type(c->base.mime_type);
+	c->xml_parsed = false;
 	c->conversion_begun = false;
 	c->document = NULL;
 	c->quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
@@ -475,7 +528,6 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->title = NULL;
 	c->bctx = NULL;
 	c->layout = NULL;
-	c->background_colour = NS_TRANSPARENT;
 	c->stylesheet_count = 0;
 	c->stylesheets = NULL;
 	c->select_ctx = NULL;
@@ -656,6 +708,7 @@ html_process_encoding_change(struct content *c,
 	const char *encoding;
 	const uint8_t *source_data;
 	size_t source_size;
+	void *old_node_data = NULL;
 
 	/* Retrieve new encoding */
 	encoding = dom_hubbub_parser_get_encoding(html->parser,
@@ -677,6 +730,11 @@ html_process_encoding_change(struct content *c,
 	/* Destroy binding */
 	dom_hubbub_parser_destroy(html->parser);
 	html->parser = NULL;
+
+	if (html->jsthread != NULL) {
+		js_destroythread(html->jsthread);
+		html->jsthread = NULL;
+	}
 
 	if (html->document != NULL) {
 		dom_node_unref(html->document);
@@ -714,6 +772,13 @@ html_process_encoding_change(struct content *c,
 
 	}
 
+	if (dom_node_set_user_data(html->document,
+			corestring_dom___ns_key_html_content_data, html,
+			html_document_user_data_handler,
+			(void *) &old_node_data) != DOM_NO_ERR) {
+		return NSERROR_DOM;
+	}
+
 	source_data = content__get_source_data(c, &source_size);
 
 	/* Reprocess all the data.  This is safe because
@@ -738,6 +803,9 @@ html_process_data(struct content *c, const char *data, unsigned int size)
 	html_content *html = (html_content *) c;
 	dom_hubbub_error dom_ret;
 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+
+	if (html->xml)
+		return true;
 
 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
 					      (const uint8_t *) data,
@@ -810,13 +878,29 @@ static bool html_convert(struct content *c)
 	return true;
 }
 
+/**
+ * Whether the page waits for something that it needs before it can be shown.
+ *
+ * Scripts that may run at any time, pictures and frames are not needed.
+ */
+static bool is_waiting(const html_content *c)
+{
+	unsigned int i, count = html_objects_loading(c);
+
+	for (i = 0; i != c->scripts_count; i++)
+		count += c->scripts[i].loading;
+	return c->base.active > count;
+}
+
 /* Exported interface documented in html_internal.h */
 bool html_can_begin_conversion(html_content *htmlc)
 {
 	unsigned int i;
 
 	/* Cannot begin conversion if we're still fetching stuff */
-	if (htmlc->base.active != 0)
+	if (htmlc->base.status != CONTENT_STATUS_LOADING ||
+			htmlc->box_conversion_context != NULL ||
+			is_waiting(htmlc))
 		return false;
 
 	for (i = 0; i != htmlc->stylesheet_count; i++) {
@@ -853,7 +937,8 @@ html_begin_conversion(html_content *htmlc)
 	if (htmlc->parse_completed == false) {
 		NSLOG(netsurf, INFO, "Completing parse (%p)", htmlc);
 		/* complete parsing */
-		error = dom_hubbub_parser_completed(htmlc->parser);
+		error = htmlc->xml ? html_xml_complete(htmlc) :
+				dom_hubbub_parser_completed(htmlc->parser);
 		if (error == DOM_HUBBUB_HUBBUB_ERR_PAUSED && htmlc->base.active > 0) {
 			/* The act of completing the parse failed because we've
 			 * encountered a sync script which needs to run
@@ -932,7 +1017,7 @@ html_begin_conversion(html_content *htmlc)
 	if ((exc != DOM_NO_ERR) ||
 	    (node_name == NULL) ||
 	    (!dom_string_caseless_lwc_isequal(node_name,
-			corestring_lwc_html))) {
+			corestring_lwc_html) && htmlc->xml == false)) {
 		NSLOG(netsurf, INFO, "root element not html");
 		content_broadcast_error(&htmlc->base, NSERROR_DOM, NULL);
 		dom_node_unref(html);
@@ -941,8 +1026,10 @@ html_begin_conversion(html_content *htmlc)
 	dom_string_unref(node_name);
 
 	/* Retrieve forms from parser */
-	htmlc->forms = html_forms_get_forms(htmlc->encoding,
-			(dom_html_document *) htmlc->document);
+	html_drop_early_layout(htmlc);
+	if (htmlc->forms == NULL)
+		htmlc->forms = html_forms_get_forms(htmlc->encoding,
+				(dom_html_document *) htmlc->document);
 	for (f = htmlc->forms; f != NULL; f = f->prev) {
 		nsurl *action;
 
@@ -993,7 +1080,7 @@ html_begin_conversion(html_content *htmlc)
 
 	dom_node_unref(html);
 
-	if (htmlc->base.active == 0) {
+	if (is_waiting(htmlc) == false) {
 		html_finish_conversion(htmlc);
 	}
 
@@ -1025,11 +1112,12 @@ static void html_stop(struct content *c)
 
 	case CONTENT_STATUS_READY:
 		html_object_abort_objects(htmlc);
+		html_fonts_stop(htmlc);
 
 		/* If there are no further active fetches and we're still
 		 * in the READY state, transition to the DONE state. */
 		if (c->status == CONTENT_STATUS_READY && c->active == 0) {
-			content_set_done(c);
+			html_set_done((html_content *)c);
 		}
 
 		break;
@@ -1050,10 +1138,29 @@ static void html_stop(struct content *c)
  * Reformat a CONTENT_HTML to a new width.
  */
 
+/** Show the caret again. A new layout hides it. */
+static void caret_after_layout(void *pw)
+{
+	html_caret_update(pw);
+}
+
+/* exported function documented in html/private.h */
+void html_hold_root_style(html_content *c, const css_computed_style *style)
+{
+	const css_computed_style *old = c->unit_len_ctx.root_style;
+
+	c->unit_len_ctx.root_style = style == NULL ? NULL :
+			css_computed_style_ref(style);
+	if (old != NULL)
+		css_computed_style_destroy((css_computed_style *) old);
+}
+
 static void html_reformat(struct content *c, int width, int height)
 {
 	html_content *htmlc = (html_content *) c;
 	struct box *layout;
+	int view_width, view_height;
+	css_fixed media_width;
 	uint64_t ms_before;
 	uint64_t ms_after;
 	uint64_t ms_interval;
@@ -1062,13 +1169,34 @@ static void html_reformat(struct content *c, int width, int height)
 
 	htmlc->reflowing = true;
 
+	if (htmlc->bw == NULL || htmlc->page != NULL ||
+			browser_window_frame_size(htmlc->bw, &view_width,
+			&view_height) == false) {
+		view_width = width;
+		view_height = height;
+	}
 	htmlc->unit_len_ctx.viewport_width = css_unit_device2css_px(
-			INTTOFIX(width), htmlc->unit_len_ctx.device_dpi);
+			INTTOFIX(view_width), htmlc->unit_len_ctx.device_dpi);
 	htmlc->unit_len_ctx.viewport_height = css_unit_device2css_px(
-			INTTOFIX(height), htmlc->unit_len_ctx.device_dpi);
-	htmlc->unit_len_ctx.root_style = htmlc->layout->style;
+			INTTOFIX(view_height), htmlc->unit_len_ctx.device_dpi);
+	html_hold_root_style(htmlc, htmlc->layout->style);
+
+	media_width = media_width_of(htmlc, htmlc->unit_len_ctx.viewport_width);
+	if (htmlc->media.width != media_width || htmlc->media.height !=
+			htmlc->unit_len_ctx.viewport_height) {
+		htmlc->media.width = media_width;
+		htmlc->media.height = htmlc->unit_len_ctx.viewport_height;
+		html_styles_changed(htmlc, NULL);
+		htmlc->drop_boxes = true;
+		html_dirty(htmlc);
+		if (htmlc->had_initial_layout)
+			html_plan_resize_event(htmlc);
+	}
 
 	layout_document(htmlc, width, height);
+	htmlc->laid_out = true;
+	html_layers_update(htmlc);
+	html_lazy_images_look(htmlc);
 	layout = htmlc->layout;
 
 	/* width and height are at least margin box of document */
@@ -1085,10 +1213,18 @@ static void html_reformat(struct content *c, int width, int height)
 	if (c->height < layout->y + layout->descendant_y1)
 		c->height = layout->y + layout->descendant_y1;
 
-	selection_reinit(htmlc->sel);
+	/* a page covers its whole window */
+	if (htmlc->page == NULL && c->height < height)
+		c->height = height;
+
+	htmlc->labels_stale = true;
+	if (selection_active(htmlc->sel))
+		html_need_labels(htmlc);
 
 	htmlc->reflowing = false;
 	htmlc->had_initial_layout = true;
+	html_restore_scroll(htmlc);
+	guit->misc->schedule(0, caret_after_layout, htmlc);
 
 	/* calculate next reflow time at three times what it took to reflow */
 	nsu_getmonotonic_ms(&ms_after);
@@ -1110,13 +1246,12 @@ static void html_reformat(struct content *c, int width, int height)
 
 void html_redraw_a_box(hlcache_handle *h, struct box *box)
 {
-	int x, y;
+	struct rect r;
 
-	box_coords(box, &x, &y);
-
-	content_request_redraw(h, x, y,
-			box->padding[LEFT] + box->width + box->padding[RIGHT],
-			box->padding[TOP] + box->height + box->padding[BOTTOM]);
+	box_bounds(box, &r);
+	html_transform_rect(box, &r);
+	content_request_redraw(h, r.x0, r.y0, r.x1 - r.x0,
+			r.y1 - r.y0);
 }
 
 
@@ -1129,13 +1264,12 @@ void html_redraw_a_box(hlcache_handle *h, struct box *box)
 
 void html__redraw_a_box(struct html_content *html, struct box *box)
 {
-	int x, y;
+	struct rect r;
 
-	box_coords(box, &x, &y);
-
-	content__request_redraw((struct content *)html, x, y,
-			box->padding[LEFT] + box->width + box->padding[RIGHT],
-			box->padding[TOP] + box->height + box->padding[BOTTOM]);
+	box_bounds(box, &r);
+	html_transform_rect(box, &r);
+	content__request_redraw((struct content *)html, r.x0, r.y0, r.x1 - r.x0,
+			r.y1 - r.y0);
 }
 
 static void html_destroy_frameset(struct content_html_frames *frameset)
@@ -1168,7 +1302,8 @@ static void html_destroy_frameset(struct content_html_frames *frameset)
 	}
 }
 
-static void html_destroy_iframe(struct content_html_iframe *iframe)
+/* exported function documented in html/private.h */
+void html_destroy_iframe(struct content_html_iframe *iframe)
 {
 	struct content_html_iframe *next;
 	next = iframe;
@@ -1206,6 +1341,19 @@ static void html_destroy(struct content *c)
 
 	NSLOG(netsurf, INFO, "content %p", c);
 
+	html_rebuild_cancel(html);
+	html_loose_image_free(html);
+	html_lazy_images_free(html);
+	html_scroll_free(html);
+	guit->misc->schedule(-1, caret_after_layout, html);
+	if (html->caret_node != NULL)
+		dom_node_unref(html->caret_node);
+	html->caret_node = NULL;
+	html_media_close(html);
+	html_image_free_blobs(html);
+	html_animations_destroy(html);
+	html_drop_early_layout(html);
+
 	/* If we're still converting a layout, cancel it */
 	if (html->box_conversion_context != NULL) {
 		if (cancel_dom_to_box(html->box_conversion_context) != NSERROR_OK) {
@@ -1222,13 +1370,22 @@ static void html_destroy(struct content *c)
 		form_free(f);
 	}
 
+	if (html->loose_controls != NULL)
+		form_free(html->loose_controls);
+	html->loose_controls = NULL;
+
 	imagemap_destroy(html);
+	html_svg_forget(html);
+	html_reference_forget(html);
 
 	if (c->refresh)
 		nsurl_unref(c->refresh);
 
 	if (html->base_url)
 		nsurl_unref(html->base_url);
+
+	html_forget_event_nodes(html);
+	html_forget_inserted_scripts(html);
 
 	/* At this point we can be moderately confident the JS is offline
 	 * so we destroy the JS thread.
@@ -1272,6 +1429,8 @@ static void html_destroy(struct content *c)
 		html->frameset = NULL;
 	}
 
+	html_forget_measured(html);
+
 	/* Free iframes */
 	if (html->iframe != NULL) {
 		html_destroy_iframe(html->iframe);
@@ -1299,8 +1458,13 @@ static void html_destroy(struct content *c)
 	/* Free objects */
 	html_object_free_objects(html);
 
+	html_layers_free(html);
+
+	html_fonts_free(html);
+
 	/* free layout */
 	html_free_layout(html);
+	html_hold_root_style(html, NULL);
 }
 
 
@@ -1453,9 +1617,11 @@ html_get_contextual_content(struct content *c, int x, int y,
 {
 	html_content *html = (html_content *) c;
 
-	struct box *box = html->layout;
+	struct box *box;
 	struct box *next;
 	int box_x = 0, box_y = 0;
+
+	box = html_layer_at_point(html, x, y, &box_x, &box_y);
 
 	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
 			&box_x, &box_y)) != NULL) {
@@ -1534,10 +1700,12 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 {
 	html_content *html = (html_content *) c;
 
-	struct box *box = html->layout;
+	struct box *box;
 	struct box *next;
 	int box_x = 0, box_y = 0;
 	bool handled_scroll = false;
+
+	box = html_layer_at_point(html, x, y, &box_x, &box_y);
 
 	/* TODO: invert order; visit deepest box first */
 
@@ -1683,11 +1851,13 @@ static bool html_drop_file_at_point(struct content *c, int x, int y, char *file)
 {
 	html_content *html = (html_content *) c;
 
-	struct box *box = html->layout;
+	struct box *box;
 	struct box *next;
 	struct box *file_box = NULL;
 	struct box *text_box = NULL;
 	int box_x = 0, box_y = 0;
+
+	box = html_layer_at_point(html, x, y, &box_x, &box_y);
 
 	/* Scan box tree for boxes that can handle drop */
 	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
@@ -2311,6 +2481,7 @@ html_textsearch_find(struct content *c,
 		return NSERROR_INVALID;
 	}
 
+	html_need_labels(html);
 	return find_occurrences_html_box(pattern,
 					 p_len,
 					 html->layout,

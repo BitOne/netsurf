@@ -23,6 +23,40 @@
 #ifndef _NETSURF_IMAGE_SVG_H_
 #define _NETSURF_IMAGE_SVG_H_
 
+struct content;
+
 nserror svg_init(void);
+
+/**
+ * Get the size that a picture asks for.
+ *
+ * \param c       content
+ * \param width   gets the width, 0 if it has none
+ * \param height  gets the height, 0 if it has none
+ * \param ratio   gets width / height, 0 if it has none
+ * \return false if the content is not a SVG picture
+ */
+bool svg_own_size(struct content *c, float *width, float *height,
+		float *ratio);
+
+struct svgtiny_diagram;
+struct svg_filter_place;
+struct svgtiny_primitive;
+struct picture;
+struct rect;
+struct redraw_context;
+
+/** Draw a diagram with a matrix. */
+bool svg_draw_diagram(const struct redraw_context *ctx,
+		struct svgtiny_diagram *d, const float m[6],
+		const struct rect *clip);
+
+/** Draw the image of a filter if it is a part of the drawing. */
+void svg_draw_filter_image(const struct svg_filter_place *at,
+		const struct svgtiny_primitive *p, const float part[4],
+		const struct rect *cut, struct picture *out);
+
+/** Prepare a picture for drawing with a size, if it is a SVG picture. */
+void svg_set_size(struct content *c, int width, int height);
 
 #endif

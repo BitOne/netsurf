@@ -27,6 +27,7 @@
 #define NETSURF_HTML_HTML_H
 
 #include <stdbool.h>
+#include <libcss/libcss.h>
 
 #include "netsurf/types.h"
 #include "netsurf/content_type.h"
@@ -58,8 +59,14 @@ struct plot_font_style;
 struct html_stylesheet {
 	struct dom_node *node; /**< dom node associated with sheet */
 	struct hlcache_handle *sheet;
+	css_stylesheet *direct; /**< sheet without a fetch, or NULL */
 	bool modified;
-	bool unused;
+	bool seen; /**< found by the last scan of the document */
+	unsigned int order; /**< place in the document, 0 if not in it */
+	unsigned int serial; /**< number of the load, 0 if not loaded */
+	bool blocking; /**< scripts of the parser wait for it */
+	const char *event; /**< event to send to the element, or NULL */
+	struct nsurl *base; /**< address of the sheet, or NULL for the page's */
 };
 
 
@@ -76,11 +83,14 @@ struct html_script {
 		struct hlcache_handle *handle;
 		struct dom_string *string;
 	} data;	/**< Script data */
+	struct dom_node *node; /**< script element */
 	struct dom_string *mimetype;
 	struct dom_string *encoding;
 	bool already_started;
 	bool parser_inserted;
 	bool force_async;
+	/** The page is shown without this script, which still loads */
+	bool loading;
 	bool ready_exec;
 	bool async;
 	bool defer;
@@ -99,6 +109,9 @@ struct content_html_object {
 	/** Bitmap of acceptable content types */
 	content_type permitted_types;
 	bool background;  /**< This object is a background image. */
+	bool loading;  /**< Counted in the active fetches of the parent. */
+	bool failed;  /**< The fetch failed, there is no content. */
+	struct nsurl *url;  /**< Address of the object. */
 };
 
 
@@ -129,7 +142,8 @@ struct content_html_frames {
  * Inline frame list (iframe tag)
  */
 struct content_html_iframe {
-	struct box *box;
+	struct box *box; /**< box of the frame or NULL if not shown */
+	struct dom_node *node; /**< element of the frame */
 
 	int margin_width;	/** frame margin width */
 	int margin_height;	/** frame margin height */
@@ -148,8 +162,9 @@ struct content_html_iframe {
 #define STYLESHEET_BASE		0	/* base style sheet */
 #define STYLESHEET_QUIRKS	1	/* quirks mode stylesheet */
 #define STYLESHEET_ADBLOCK	2	/* adblocking stylesheet */
-#define STYLESHEET_USER		3	/* user stylesheet */
-#define STYLESHEET_START	4	/* start of document stylesheets */
+#define STYLESHEET_ADBLOCK_PAGE	3	/* adblocking rules of the site */
+#define STYLESHEET_USER		4	/* user stylesheet */
+#define STYLESHEET_START	5	/* start of document stylesheets */
 
 /**
  * initialise content handler

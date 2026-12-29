@@ -1,6 +1,7 @@
 # Content sources
 
 S_CONTENT :=			\
+	adblock.c		\
 	content.c		\
 	content_factory.c	\
 	fetch.c			\

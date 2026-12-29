@@ -25,13 +25,19 @@
 #include "utils/utsname.h"
 #include "desktop/version.h"
 #include "utils/log.h"
+#include "utils/nsoption.h"
 #include "utils/useragent.h"
 
 static const char *core_user_agent_string = NULL;
 
 #ifndef NETSURF_UA_FORMAT_STRING
-#define NETSURF_UA_FORMAT_STRING "Mozilla/5.0 (%s) NetSurf/%d.%d"
+#define NETSURF_UA_FORMAT_STRING "Mozilla/5.0 (%s i686; rv:140.0) " \
+		"Gecko/20100101 Firefox/140.0 NetSurf/%d.%d"
 #endif
+
+/** Name of the browser for sites that have a version for phones */
+static const char mobile_user_agent[] = "Mozilla/5.0 (Android 14; Mobile; "
+		"rv:140.0) Gecko/140.0 Firefox/140.0 NetSurf/3.12";
 
 /**
  * Prepare core_user_agent_string with a string suitable for use as a
@@ -78,6 +84,8 @@ user_agent_build_string(void)
 const char *
 user_agent_string(void)
 {
+	if (nsoption_bool(mobile_sites))
+		return mobile_user_agent;
         if (core_user_agent_string == NULL)
                 user_agent_build_string();
 	return core_user_agent_string;

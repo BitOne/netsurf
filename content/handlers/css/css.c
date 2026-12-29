@@ -41,7 +41,7 @@
 #undef NSCSS_IMPORT_TRACE
 
 /** Screen DPI in fixed point units: defaults to 90, which RISC OS uses */
-css_fixed nscss_screen_dpi = F_90;
+css_fixed nscss_screen_dpi = F_96;
 
 struct content_css_data;
 
@@ -228,7 +228,7 @@ static nserror nscss_create_css_data(struct content_css_data *c,
 	params.import_pw = c;
 	params.color = ns_system_colour;
 	params.color_pw = NULL;
-	params.font = NULL;
+	params.font = nscss_system_font;
 	params.font_pw = NULL;
 
 	error = css_stylesheet_create(&params, &c->sheet);
@@ -760,7 +760,7 @@ css_error nscss_register_import(struct content_css_data *c,
 			params.import_pw = NULL;
 			params.color = ns_system_colour;
 			params.color_pw = NULL;
-			params.font = NULL;
+			params.font = nscss_system_font;
 			params.font_pw = NULL;
 
 			error = css_stylesheet_create(&params, &blank_import);

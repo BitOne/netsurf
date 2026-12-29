@@ -52,6 +52,8 @@
 #include "desktop/scrollbar.h"
 #include "desktop/textarea.h"
 
+#include "html/styles.h"
+#include "html/events.h"
 #include "html/html.h"
 #include "html/private.h"
 #include "html/layout.h"
@@ -1364,15 +1366,16 @@ form__select_process_selection(html_content *html,
 
 	talloc_free(inline_box->text);
 	inline_box->text = 0;
+	layout_forget(inline_box);
 
 	if (control->data.select.num_selected == 0) {
-		inline_box->text = talloc_strdup(html->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				messages_get("Form_None"));
 	} else if (control->data.select.num_selected == 1) {
-		inline_box->text = talloc_strdup(html->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				control->data.select.current->text);
 	} else {
-		inline_box->text = talloc_strdup(html->bctx,
+		inline_box->text = talloc_strdup(inline_box,
 				messages_get("Form_Many"));
 	}
 
@@ -1426,6 +1429,9 @@ static void form_select_menu_clicked(struct form_control *control, int x, int y)
 	}
 
 	menu->callback(menu->client_data, 0, 0, menu->width, menu->height);
+	if (option != NULL) {
+		html_script_input(control, true);
+	}
 }
 
 
@@ -1452,6 +1458,27 @@ void form_add_control(struct form *form, struct form_control *control)
 
 
 /* exported interface documented in html/form_internal.h */
+void form_clear_options(struct form_control *control)
+{
+	struct form_option *option, *next;
+
+	if (control->type != GADGET_SELECT)
+		return;
+	for (option = control->data.select.items; option; option = next) {
+		next = option->next;
+		free(option->text);
+		free(option->value);
+		free(option);
+	}
+	control->data.select.items = NULL;
+	control->data.select.last_item = NULL;
+	control->data.select.current = NULL;
+	control->data.select.num_items = 0;
+	control->data.select.num_selected = 0;
+}
+
+
+/* exported interface documented in html/form_internal.h */
 void form_free_control(struct form_control *control)
 {
 	struct form_control *c;
@@ -1462,6 +1489,7 @@ void form_free_control(struct form_control *control)
 	free(control->name);
 	free(control->value);
 	free(control->initial_value);
+	free(control->hint);
 	if (control->last_synced_value != NULL) {
 		free(control->last_synced_value);
 	}
@@ -1668,7 +1696,6 @@ form_redraw_select_menu(struct form_control *control,
 	int item_y;
 	int text_pos_offset, text_x;
 	int scrollbar_width = SCROLLBAR_WIDTH;
-	int i;
 	int scroll;
 	int x_cp, y_cp;
 	struct rect r;
@@ -1693,13 +1720,6 @@ form_redraw_select_menu(struct form_control *control,
 		width *= scale;
 		height *= scale;
 		scrollbar_width *= scale;
-
-		i = scroll / line_height_with_spacing;
-		scroll -= i * line_height_with_spacing;
-		line_height *= scale;
-		line_height_with_spacing *= scale;
-		scroll *= scale;
-		scroll += i * line_height_with_spacing;
 	}
 
 
@@ -1755,17 +1775,20 @@ form_redraw_select_menu(struct form_control *control,
 		item_y += line_height_with_spacing;
 	}
 	item_y -= line_height_with_spacing;
-	text_pos_offset = y - scroll +
-			(int) (line_height * (0.75 + SELECT_LINE_SPACING));
+	text_pos_offset = (int) (line_height * (0.75 + SELECT_LINE_SPACING)) -
+			scroll;
 	text_x = x + (box->border[LEFT].width + box->padding[LEFT]) * scale;
 
 	plot_fstyle_entry.size = menu->f_size;
+	plot_fstyle_entry.zoom = 0;
+	plot_font_style_scale(&plot_fstyle_entry, scale);
 
-	while (option && item_y - scroll < height) {
+	while (option && (item_y - scroll) * scale < height) {
 
 		if (option->selected) {
-			y2 = y + item_y - scroll;
-			y3 = y + item_y + line_height_with_spacing - scroll;
+			y2 = y + (int) ((item_y - scroll) * scale);
+			y3 = y + (int) ((item_y + line_height_with_spacing -
+					scroll) * scale);
 
 			rect.x0 = x0;
 			rect.y0 = y0 > y2 ? y0 : y2;
@@ -1777,7 +1800,7 @@ form_redraw_select_menu(struct form_control *control,
 			}
 		}
 
-		y2 = text_pos_offset + item_y;
+		y2 = y + (int) ((text_pos_offset + item_y) * scale);
 		res = ctx->plot->text(ctx,
 				      &plot_fstyle_entry,
 				      text_x, y2,
@@ -1835,7 +1858,10 @@ nserror form_select_process_selection(struct form_control *control, int item)
 {
 	assert(control != NULL);
 
-	return form__select_process_selection(control->html, control, item);
+	nserror ret = form__select_process_selection(control->html, control, item);
+
+	html_script_input(control, true);
+	return ret;
 }
 
 
@@ -2038,6 +2064,7 @@ void form_radio_set(struct form_control *radio)
 
 	radio->selected = true;
 	dom_html_input_element_set_checked(radio->node, true);
+	html_styles_changed(radio->html, radio->node);
 	html__redraw_a_box(radio->html, radio->box);
 }
 
@@ -2162,6 +2189,8 @@ void form_gadget_update_value(struct form_control *control, char *value)
 
 	/* Finally, sync this with the DOM */
 	form_gadget_sync_with_dom(control);
+	if (control->node != NULL)
+		html_value_changed(control->html, control->node);
 }
 
 

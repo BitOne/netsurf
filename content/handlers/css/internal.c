@@ -17,6 +17,7 @@
  */
 
 #include <string.h>
+#include <strings.h>
 #include <libcss/libcss.h>
 
 #include "utils/nsurl.h"
@@ -59,5 +60,28 @@ css_error nscss_resolve_url(void *pw, const char *base,
 
 	nsurl_unref(nsabs);
 
+	return CSS_OK;
+}
+
+/* exported function documented in css/internal.h */
+css_error nscss_system_font(void *pw, lwc_string *name, css_system_font *font)
+{
+	static const char *const names[] = { "caption", "icon", "menu",
+		"message-box", "small-caption", "status-bar" };
+	size_t i = 0;
+
+	while (i < sizeof(names) / sizeof(names[0]) && strcasecmp(names[i],
+			lwc_string_data(name)) != 0)
+		i++;
+	if (i == sizeof(names) / sizeof(names[0]))
+		return CSS_INVALID;
+	memset(font, 0, sizeof(*font));
+	font->style = CSS_FONT_STYLE_NORMAL;
+	font->variant = CSS_FONT_VARIANT_NORMAL;
+	font->weight = INTTOFIX(400);
+	font->size.size = INTTOFIX(13);
+	font->size.unit = CSS_UNIT_PX;
+	if (lwc_intern_string("sans-serif", 10, &font->family) != lwc_error_ok)
+		return CSS_NOMEM;
 	return CSS_OK;
 }

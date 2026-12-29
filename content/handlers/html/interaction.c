@@ -51,14 +51,21 @@
 #include "javascript/js.h"
 #include "desktop/gui_internal.h"
 
+#include "html/scroll_event.h"
+#include "html/events.h"
 #include "html/box.h"
+#include "html/control.h"
 #include "html/box_textarea.h"
 #include "html/box_inspect.h"
+#include "html/redraw_turn.h"
 #include "html/font.h"
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/imagemap.h"
 #include "html/interaction.h"
+#include "html/textselection.h"
+#include "html/text_place.h"
+#include "html/layers.h"
 
 /**
  * Get pointer shape for given box
@@ -191,6 +198,17 @@ static void html_box_drag_start(struct box *box, int x, int y)
 }
 
 
+/** Get how far a point in a box with text is along its line. */
+static int along_text(const struct box *box, int x, int y)
+{
+	if (box->mode == 0)
+		return box->parent != NULL && box->parent->bidi &&
+				(box->level & 1) != 0 ? box->width - x : x;
+	return html_line_start(box->mode) == TOP ? y : box->padding[TOP] +
+			box->height + box->padding[BOTTOM] - y;
+}
+
+
 /**
  * End overflow scroll scrollbar drags
  *
@@ -208,14 +226,16 @@ static size_t html_selection_drag_end(struct html_content *html,
 	int dx, dy;
 	size_t idx = 0;
 
+	html_need_labels(html);
 	box = box_pick_text_box(html, x, y, dir, &dx, &dy);
 	if (box) {
 		plot_font_style_t fstyle;
 
-		font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
+		font_plot_style_from_box(&html->unit_len_ctx, box, &fstyle);
 
 		guit->layout->position(&fstyle, box->text, box->length,
-				       dx, &idx, &pixel_offset);
+				       along_text(box, dx, dy), &idx,
+				       &pixel_offset);
 
 		idx += box->byte_offset;
 	}
@@ -423,14 +443,15 @@ mouse_action_drag_selection(html_content *html,
 		dir = 1;
 	}
 
+	html_need_labels(html);
 	box = box_pick_text_box(html, x, y, dir, &dx, &dy);
 	if (box != NULL) {
-		font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
+		font_plot_style_from_box(&html->unit_len_ctx, box, &fstyle);
 
 		guit->layout->position(&fstyle,
 				       box->text,
 				       box->length,
-				       dx,
+				       along_text(box, dx, dy),
 				       &idx,
 				       &pixel_offset);
 
@@ -631,6 +652,7 @@ struct mouse_action_state {
 	struct {
 		struct box *box;
 		int box_x;
+		int box_y;
 	} text;
 };
 
@@ -687,11 +709,7 @@ get_mouse_action_node(html_content *html,
 	/* search the box tree for a link, imagemap, form control, or
 	 * box with scrollbars
 	 */
-	box = html->layout;
-
-	/* Consider the margins of the html page now */
-	box_x = box->margin[LEFT];
-	box_y = box->margin[TOP];
+	box = html_layer_at_point(html, x, y, &box_x, &box_y);
 
 	do {
 		/* skip hidden boxes */
@@ -703,6 +721,8 @@ get_mouse_action_node(html_content *html,
 
 		if (box->node != NULL) {
 			man->node = box->node;
+		} else if (box_element(box) != NULL) {
+			man->node = box_element(box);
 		}
 
 		if (box->object) {
@@ -765,18 +785,19 @@ get_mouse_action_node(html_content *html,
 			}
 
 			padding_left = box_x +
-					scrollbar_get_offset(box->scroll_x);
+					box_scroll_x(box);
 			padding_right = padding_left + box->padding[LEFT] +
 					box->width + box->padding[RIGHT];
 			padding_top = box_y +
-					scrollbar_get_offset(box->scroll_y);
+					box_scroll_y(box);
 			padding_bottom = padding_top + box->padding[TOP] +
 					box->height + box->padding[BOTTOM];
 
 			if ((x > padding_left) &&
 			    (x < padding_right) &&
 			    (y > padding_top) &&
-			    (y < padding_bottom)) {
+			    (y < padding_bottom) &&
+			    box_hides_bars(box) == false) {
 				/* mouse inside padding box */
 
 				if ((box->scroll_y != NULL) &&
@@ -804,6 +825,7 @@ get_mouse_action_node(html_content *html,
 		if (box->text && !box->object) {
 			man->text.box = box;
 			man->text.box_x = box_x;
+			man->text.box_y = box_y;
 		}
 
 	next_box:
@@ -927,6 +949,16 @@ gadget_mouse_action(html_content *html,
 	case GADGET_TEXTBOX:
 	case GADGET_PASSWORD:
 	case GADGET_TEXTAREA:
+		if (mas->gadget.box->control != HTML_CONTROL_NONE) {
+			if (click && html_control_slide(mas->gadget.box, x -
+					mas->gadget.box_x, y -
+					mas->gadget.box_y)) {
+				html__redraw_a_box(html, mas->gadget.box);
+				html_script_input(mas->gadget.control, false);
+				html_script_input(mas->gadget.control, true);
+			}
+			break;
+		}
 		if (mas->gadget.control->type == GADGET_TEXTAREA) {
 			mas->result.status = messages_get("FormTextarea");
 		} else {
@@ -1221,17 +1253,20 @@ default_mouse_action(html_content *html,
 		size_t idx;
 		plot_font_style_t fstyle;
 
-		font_plot_style_from_css(&html->unit_len_ctx,
-					 mas->text.box->style,
+		font_plot_style_from_box(&html->unit_len_ctx,
+					 mas->text.box,
 					 &fstyle);
 
 		guit->layout->position(&fstyle,
 				       mas->text.box->text,
 				       mas->text.box->length,
-				       x - mas->text.box_x,
+				       along_text(mas->text.box,
+						x - mas->text.box_x,
+						y - mas->text.box_y),
 				       &idx,
 				       &pixel_offset);
 
+		html_need_labels(html);
 		if (selection_click(html->sel,
 				    html->bw,
 				    mouse,
@@ -1318,13 +1353,41 @@ default_mouse_action(html_content *html,
 
 
 /**
+ * Tell if the script engine did the action of a click. Text fields, menus,
+ * scroll bars and frames are left to the browser.
+ */
+static bool engine_does_click(struct mouse_action_state *mas)
+{
+	if (mas->scroll.bar != NULL || mas->iframe != NULL ||
+	    mas->html_object.box != NULL) {
+		return false;
+	}
+	if (mas->gadget.control == NULL) {
+		return true;
+	}
+	switch (mas->gadget.control->type) {
+	case GADGET_CHECKBOX:
+	case GADGET_RADIO:
+	case GADGET_SUBMIT:
+	case GADGET_IMAGE:
+	case GADGET_RESET:
+	case GADGET_BUTTON:
+		return true;
+	default:
+		return false;
+	}
+}
+
+
+/**
  * handle non dragging mouse actions
  */
 static nserror
 mouse_action_drag_none(html_content *html,
 		       struct browser_window *bw,
 		       browser_mouse_state mouse,
-		       int x, int y)
+		       int x, int y,
+		       bool clicked)
 {
 	nserror res;
 	struct content *c = (struct content *)html;
@@ -1341,6 +1404,10 @@ mouse_action_drag_none(html_content *html,
 	res = get_mouse_action_node(html, x, y, &mas);
 	if (res != NSERROR_OK) {
 		return res;
+	}
+
+	if (clicked && engine_does_click(&mas)) {
+		mouse &= ~BROWSER_MOUSE_CLICK_1;
 	}
 
 	if (mouse & BROWSER_MOUSE_CLICK_4) {
@@ -1397,11 +1464,6 @@ mouse_action_drag_none(html_content *html,
 
 		msg_data.pointer = mas.result.pointer;
 		content_broadcast(c, CONTENT_MSG_POINTER, &msg_data);
-	}
-
-	/* fire dom click event */
-	if (mouse & BROWSER_MOUSE_CLICK_1) {
-		fire_generic_dom_event(corestring_dom_click, mas.node, true, true);
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed
@@ -1477,10 +1539,16 @@ html_mouse_action(struct content *c,
 {
 	html_content *html = (html_content *)c;
 	nserror res = NSERROR_OK;
+	enum html_script_result script;
 
 	/* handle open select menu */
 	if (html->visible_select_menu != NULL) {
 		return mouse_action_select_menu(html, bw, mouse, x, y);
+	}
+
+	script = html_script_mouse(html, mouse, x, y);
+	if (script == HTML_SCRIPT_CANCELLED) {
+		return NSERROR_OK;
 	}
 
 	/* handle content drag */
@@ -1504,7 +1572,8 @@ html_mouse_action(struct content *c,
 		break;
 
 	case HTML_DRAG_NONE:
-		res = mouse_action_drag_none(html, bw, mouse, x, y);
+		res = mouse_action_drag_none(html, bw, mouse, x, y,
+				script == HTML_SCRIPT_CLICKED);
 		break;
 
 	default:
@@ -1521,63 +1590,34 @@ html_mouse_action(struct content *c,
 
 
 /**
- * Handle keypresses.
- *
- * \param  c	content of type HTML
- * \param  key	The UCS4 character codepoint
- * \return true if key handled, false otherwise
+ * Give a key to a text field and tell scripts when its text changed.
  */
-bool html_keypress(struct content *c, uint32_t key)
+static bool text_keypress(html_content *html, struct box *box, uint32_t key)
 {
-	html_content *html = (html_content *) c;
+	struct form_control *control = box->gadget;
+	char *before = strdup(control->value != NULL ? control->value : "");
+	bool done;
+
+	done = box_textarea_keypress(html, box, key) == NSERROR_OK;
+	if (before != NULL && strcmp(before, control->value != NULL ?
+			control->value : "") != 0) {
+		html_script_input(control, false);
+	}
+	free(before);
+	return done;
+}
+
+
+/**
+ * Do what a key does when no script cancels it.
+ */
+static bool keypress_default(html_content *html, uint32_t key)
+{
 	struct selection *sel = html->sel;
 
-	/** \todo
-	 * At the moment, the front end interface for keypress only gives
-	 * us a UCS4 key value.  This doesn't doesn't have all the information
-	 * we need to fill out the event properly.  We don't get to know about
-	 * modifier keys, and things like CTRL+C are passed in as
-	 * \ref NS_KEY_COPY_SELECTION, a magic value outside the valid Unicode
-	 * range.
-	 *
-	 * We need to:
-	 *
-	 * 1. Update the front end interface so that both press and release
-	 *    events reach the core.
-	 * 2. Stop encoding the special keys like \ref NS_KEY_COPY_SELECTION as
-	 *    magic values in the front ends, so we just get the events, e.g.:
-	 *    1. Press ctrl
-	 *    2. Press c
-	 *    3. Release c
-	 *    4. Release ctrl
-	 * 3. Pass all the new info to the DOM KeyboardEvent events.
-	 * 4. If there is a focused element, fire the event at that, instead of
-	 *    `html->layout->node`.
-	 * 5. Rebuild the \ref NS_KEY_COPY_SELECTION values from the info we
-	 *    now get given, and use that for the code below this
-	 *    \ref fire_dom_keyboard_event call.
-	 * 6. Move the code after this \ref fire_dom_keyboard_event call into
-	 *    the default action handler for DOM events.
-	 *
-	 * This will mean that if the JavaScript event listener does
-	 * `event.preventDefault()` then we won't handle the event when
-	 * we're not supposed to.
-	 */
-	if (html->layout != NULL && html->layout->node != NULL) {
-		fire_dom_keyboard_event(corestring_dom_keydown,
-				html->layout->node, true, true, key);
-	}
-
 	switch (html->focus_type) {
-	case HTML_FOCUS_CONTENT:
-		return content_keypress(html->focus_owner.content->object, key);
-
 	case HTML_FOCUS_TEXTAREA:
-		if (box_textarea_keypress(html, html->focus_owner.textarea, key) == NSERROR_OK) {
-			return true;
-		} else {
-			return false;
-		}
+		return text_keypress(html, html->focus_owner.textarea, key);
 
 	default:
 		/* Deal with it below */
@@ -1594,6 +1634,7 @@ bool html_keypress(struct content *c, uint32_t key)
 		return true;
 
 	case NS_KEY_SELECT_ALL:
+		html_need_labels(html);
 		selection_select_all(sel);
 		return true;
 
@@ -1603,6 +1644,30 @@ bool html_keypress(struct content *c, uint32_t key)
 	}
 
 	return false;
+}
+
+
+/**
+ * Handle keypresses.
+ *
+ * \param  c	content of type HTML
+ * \param  key	The UCS4 character codepoint
+ * \return true if key handled, false otherwise
+ */
+bool html_keypress(struct content *c, uint32_t key)
+{
+	html_content *html = (html_content *) c;
+	bool done;
+
+	if (html->focus_type == HTML_FOCUS_CONTENT) {
+		return content_keypress(html->focus_owner.content->object, key);
+	}
+	if (html_script_key(html, key)) {
+		return true;
+	}
+	done = keypress_default(html, key);
+	html_script_key_done(html, key);
+	return done;
 }
 
 
@@ -1629,6 +1694,9 @@ void html_overflow_scroll_callback(void *client_data,
 		}
 
 		html__redraw_a_box(html, box);
+		if (box->node != NULL)
+			html_scroll_note(html, box->node);
+		html_caret_update(html);
 		break;
 	case SCROLLBAR_MSG_SCROLL_START:
 	{
@@ -1748,6 +1816,8 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
 
 	/* Inform of the content's drag status change */
 	content_broadcast((struct content *)html, CONTENT_MSG_CARET, &msg_data);
+	if (focus_type == HTML_FOCUS_SELF)
+		html_caret_update(html);
 }
 
 /* Documented in html_internal.h */

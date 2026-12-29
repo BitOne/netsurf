@@ -493,3 +493,85 @@ bool utf8_save_text(const char *utf8_text, const char *path)
 
 	return false;
 }
+
+/** Whether a character is one of a script that is written without spaces. */
+static bool is_ideograph(uint32_t c)
+{
+	return (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7a3) ||
+			(c >= 0xf900 && c <= 0xfaff) ||
+			(c >= 0xfe30 && c <= 0xfe4f) ||
+			(c >= 0xff00 && c <= 0xffef) ||
+			(c >= 0x1f300 && c <= 0x1faff) ||
+			(c >= 0x20000 && c <= 0x3ffff);
+}
+
+/** Whether a character is in a list of characters below 0x10000. */
+static bool is_one_of(uint32_t c, const uint16_t *list)
+{
+	for (; *list != 0; list++)
+		if (c == *list)
+			return true;
+	return false;
+}
+
+/** Whether a character is a letter or a digit. */
+static bool is_letter(uint32_t c)
+{
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') || c >= 0xc0;
+}
+
+/* exported interface documented in utils/utf8.h */
+bool utf8_can_break(uint32_t before, uint32_t after)
+{
+	static const uint16_t closing[] = { '!', '%', ')', ',', '.', ':', ';',
+		'?', ']', '}', 0xa2, 0xbb, 0x2019, 0x201d, 0x2026, 0x3001,
+		0x3002, 0x3005, 0x3009, 0x300b, 0x300d, 0x300f, 0x3011, 0x3015,
+		0x3017, 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083,
+		0x3085, 0x3087, 0x309b, 0x309c, 0x309d, 0x309e, 0x30a1, 0x30a3,
+		0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7, 0x30fb,
+		0x30fc, 0x30fd, 0x30fe, 0xff01, 0xff05, 0xff09, 0xff0c, 0xff0e,
+		0xff1a, 0xff1b, 0xff1f, 0xff3d, 0xff5d, 0xff61, 0xff63, 0xff64,
+		0xff65, 0xfe0f, 0x200d, 0 };
+	static const uint16_t opening[] = { '$', '(', '[', '{', 0xa3, 0xa5,
+		0xab, 0x2018, 0x201c, 0x3008, 0x300a, 0x300c, 0x300e, 0x3010,
+		0x3014, 0x3016, 0xff04, 0xff08, 0xff3b, 0xff5b, 0xff5f, 0xff62,
+		0xffe5, 0x200d, 0 };
+
+	if (before < 0x80 && after < 0x80)
+		return before == '-' && ((after >= 'A' && after <= 'Z') ||
+				(after >= 'a' && after <= 'z'));
+	if (before == 0x200b)
+		return true;
+	if (before == 0xa0 || after == 0xa0 || before == 0x2060 ||
+			after == 0x2060 || before == 0x2011 || after == 0x200b)
+		return false;
+	if (before == 0x2010 || before == 0x2013 || before == 0x2014)
+		return is_letter(after) && !(before == 0x2013 && after < 'A');
+	if (after == 0x2014)
+		return is_letter(before);
+	if (before == '-')
+		return is_letter(after);
+	if (is_ideograph(before) == false && is_ideograph(after) == false)
+		return false;
+	return is_one_of(after, closing) == false &&
+			is_one_of(before, opening) == false;
+}
+
+/* exported interface documented in utils/utf8.h */
+size_t utf8_next_break(const char *s, size_t l, size_t from)
+{
+	uint32_t before = 0, c;
+	size_t at;
+
+	for (at = from; at < l; at = utf8_next(s, l, at)) {
+		c = utf8_to_ucs4(s + at, l - at);
+		if (c == ' ')
+			return at;
+		if (at > from && utf8_can_break(before, c) && !(before == '-' &&
+				utf8_prev(s, at) == from))
+			return at;
+		before = c;
+	}
+	return l;
+}

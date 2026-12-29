@@ -25,9 +25,14 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <ctype.h>
 #include <string.h>
 #include <strings.h>
+#include <strings.h>
 #include <stdlib.h>
+
+#include <dom/dom.h>
+#include <dom/core/script.h>
 
 #include "utils/config.h"
 #include "utils/corestrings.h"
@@ -42,6 +47,7 @@
 
 #include "html/html.h"
 #include "html/private.h"
+#include "html/css.h"
 
 typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
 
@@ -52,6 +58,83 @@ static script_handler_t *select_script_handler(content_type ctype)
 		return js_exec;
 	}
 	return NULL;
+}
+
+
+/** How many scripts of page elements run, one inside the other. */
+static int scripts_running;
+
+/* exported internal interface documented in html/private.h */
+bool html_runs_page_script(void)
+{
+	return scripts_running > 0;
+}
+
+/** Run a script and note its element while it runs. */
+static void
+run_script(html_content *c, script_handler_t *handler, dom_node *node,
+		const uint8_t *data, size_t size, const char *name)
+{
+	dom_node *before = c->running_script;
+
+	c->running_script = node;
+	scripts_running++;
+	handler(c->jsthread, data, size, name);
+	scripts_running--;
+	c->running_script = before;
+}
+
+/** Tell the page that an external script has run or could not be loaded. */
+static void script_event(html_content *c, dom_node *node, const char *type)
+{
+	if (c->jsthread != NULL && node != NULL)
+		js_fire_event(c->jsthread, type, c->document, node);
+}
+
+/** Tell if a node is in a template, where scripts do not run. */
+static bool is_in_template(dom_node *node)
+{
+	dom_string *name;
+
+	for (; node != NULL; node = dom_script_outer(node)) {
+		name = dom_script_name(node);
+		if (name != NULL && strcasecmp(dom_string_data(name),
+				"template") == 0)
+			return true;
+	}
+	return false;
+}
+
+/** Check that a script element holds a script that can run here. */
+static bool is_plain_script(dom_node *node, dom_string *type)
+{
+	static const char * const types[] = {
+		"", "text/javascript", "application/javascript",
+		"application/x-javascript", "text/ecmascript",
+		"application/ecmascript", "text/jscript", "text/livescript",
+		"text/x-javascript", "text/x-ecmascript", "text/javascript1.0",
+		"text/javascript1.1", "text/javascript1.2",
+		"text/javascript1.3", "text/javascript1.4",
+		"text/javascript1.5"
+	};
+	const char *s = dom_string_data(type);
+	size_t length = dom_string_byte_length(type), i;
+	bool skip = false;
+
+	dom_element_has_attribute(node, corestring_dom_nomodule, &skip);
+	if (skip)
+		return false;
+	while (length > 0 && isspace((unsigned char)*s)) {
+		s++;
+		length--;
+	}
+	while (length > 0 && isspace((unsigned char)s[length - 1]))
+		length--;
+	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+		if (strlen(types[i]) == length &&
+				strncasecmp(types[i], s, length) == 0)
+			return true;
+	return false;
 }
 
 
@@ -96,17 +179,17 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 				size_t size;
 				data = content_get_source_data(
 						s->data.handle, &size );
-				script_handler(c->jsthread, data, size,
-					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
+				dom_node *node = s->node;
+				s->already_started = true;
+				run_script(c, script_handler, node,
+					       data, size, nsurl_access(hlcache_handle_get_url(s->data.handle)));
+				script_event(c, node, "load");
 				have_run_something = true;
 				/* We have to re-acquire this here since the
 				 * c->scripts array may have been reallocated
 				 * as a result of executing this script.
 				 */
 				s = &(c->scripts[i]);
-
-				s->already_started = true;
-
 			}
 		}
 	}
@@ -121,6 +204,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 /* create new html script entry */
 static struct html_script *
 html_process_new_script(html_content *c,
+			dom_node *node,
 			dom_string *mimetype,
 			enum html_script_type type)
 {
@@ -138,14 +222,17 @@ html_process_new_script(html_content *c,
 	nscript = &c->scripts[c->scripts_count];
 	c->scripts_count++;
 
+	nscript->node = dom_node_ref(node);
 	nscript->already_started = false;
 	nscript->parser_inserted = false;
 	nscript->force_async = true;
+	nscript->loading = false;
 	nscript->ready_exec = false;
 	nscript->async = false;
 	nscript->defer = false;
 
 	nscript->type = type;
+	memset(&nscript->data, 0, sizeof(nscript->data));
 
 	nscript->mimetype = dom_string_ref(mimetype); /* reference mimetype */
 
@@ -183,6 +270,7 @@ convert_script_async_cb(hlcache_handle *script,
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
 		parent->base.active--;
+		s->loading = false;
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -195,6 +283,9 @@ convert_script_async_cb(hlcache_handle *script,
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
 		parent->base.active--;
+		s->loading = false;
+		script_event(parent, s->node, "error");
+		s = &parent->scripts[i];
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -214,7 +305,8 @@ convert_script_async_cb(hlcache_handle *script,
 	 * scripts as they come in.
 	 */
 	else if (parent->conversion_begun) {
-		return html_script_exec(parent, false);
+		html_script_exec(parent, false);
+		return html_proceed_to_done(parent);
 	}
 
 	return NSERROR_OK;
@@ -258,6 +350,8 @@ convert_script_defer_cb(hlcache_handle *script,
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
 		parent->base.active--;
+		script_event(parent, s->node, "error");
+		s = &parent->scripts[i];
 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
 
 		break;
@@ -276,6 +370,68 @@ convert_script_defer_cb(hlcache_handle *script,
 	return NSERROR_OK;
 }
 
+/** Let the parser go on after a script. */
+static void continue_parsing(html_content *c)
+{
+	unsigned int i;
+
+	for (i = 0; i != c->scripts_count; i++)
+		if (c->scripts[i].type == HTML_SCRIPT_SYNC &&
+				c->scripts[i].already_started == false)
+			return;
+	if (c->parser != NULL)
+		dom_hubbub_parser_pause(c->parser, false);
+}
+
+/** Run a script that was loaded for the parser. */
+static void run_loaded_script(html_content *c, unsigned int i)
+{
+	struct html_script *s = &c->scripts[i];
+	script_handler_t *handler;
+	dom_node *node = s->node;
+	const uint8_t *data;
+	size_t size;
+
+	s->already_started = true;
+	handler = select_script_handler(content_get_type(s->data.handle));
+	if (handler == NULL || c->jsthread == NULL)
+		return;
+	data = content_get_source_data(s->data.handle, &size);
+	run_script(c, handler, node, data, size, nsurl_access(
+			hlcache_handle_get_url(s->data.handle)));
+	script_event(c, node, "load");
+}
+
+/** Run a script that is written in its element. */
+static void run_inline_script(html_content *c, unsigned int i)
+{
+	dom_string *text = c->scripts[i].data.string;
+	script_handler_t *handler = select_script_handler(CONTENT_JS);
+
+	c->scripts[i].already_started = true;
+	if (handler != NULL)
+		run_script(c, handler, c->scripts[i].node,
+				(const uint8_t *)dom_string_data(text),
+				dom_string_byte_length(text),
+				"?inline script?");
+}
+
+/* exported internal interface documented in html/private.h */
+void html_script_sheets_changed(html_content *c)
+{
+	unsigned int i = c->waiting_script;
+
+	if (i == 0 || html_css_blocks_scripts(c))
+		return;
+	c->waiting_script = 0;
+	c->base.active--;
+	if (c->scripts[i - 1].type == HTML_SCRIPT_INLINE)
+		run_inline_script(c, i - 1);
+	else
+		run_loaded_script(c, i - 1);
+	continue_parsing(c);
+}
+
 /**
  * Callback for syncronous scripts
  */
@@ -287,17 +443,6 @@ convert_script_sync_cb(hlcache_handle *script,
 	html_content *parent = pw;
 	unsigned int i;
 	struct html_script *s;
-	script_handler_t *script_handler;
-	dom_hubbub_error err;
-	unsigned int active_sync_scripts = 0;
-
-	/* Count sync scripts which have yet to complete (other than us) */
-	for (i = 0, s = parent->scripts; i != parent->scripts_count; i++, s++) {
-		if (s->type == HTML_SCRIPT_SYNC &&
-		    s->data.handle != script && s->already_started == false) {
-			active_sync_scripts++;
-		}
-	}
 
 	/* Find script */
 	for (i = 0, s = parent->scripts; i != parent->scripts_count; i++, s++) {
@@ -311,30 +456,14 @@ convert_script_sync_cb(hlcache_handle *script,
 	case CONTENT_MSG_DONE:
 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
 		      nsurl_access(hlcache_handle_get_url(script)));
+		if (parent->waiting_script == 0 &&
+				html_css_blocks_scripts(parent)) {
+			parent->waiting_script = i + 1;
+			break;
+		}
 		parent->base.active--;
-		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
-
-		s->already_started = true;
-
-		/* attempt to execute script */
-		script_handler = select_script_handler(content_get_type(s->data.handle));
-		if (script_handler != NULL && parent->jsthread != NULL) {
-			/* script has a handler */
-			const uint8_t *data;
-			size_t size;
-			data = content_get_source_data(s->data.handle, &size );
-			script_handler(parent->jsthread, data, size,
-				       nsurl_access(hlcache_handle_get_url(s->data.handle)));
-		}
-
-		/* continue parse */
-		if (parent->parser != NULL && active_sync_scripts == 0) {
-			err = dom_hubbub_parser_pause(parent->parser, false);
-			if (err != DOM_HUBBUB_OK) {
-				NSLOG(netsurf, INFO, "unpause returned 0x%x", err);
-			}
-		}
-
+		run_loaded_script(parent, i);
+		continue_parsing(parent);
 		break;
 
 	case CONTENT_MSG_ERROR:
@@ -344,20 +473,10 @@ convert_script_sync_cb(hlcache_handle *script,
 
 		hlcache_handle_release(script);
 		s->data.handle = NULL;
-		parent->base.active--;
-
-		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
-
 		s->already_started = true;
-
-		/* continue parse */
-		if (parent->parser != NULL && active_sync_scripts == 0) {
-			err = dom_hubbub_parser_pause(parent->parser, false);
-			if (err != DOM_HUBBUB_OK) {
-				NSLOG(netsurf, INFO, "unpause returned 0x%x", err);
-			}
-		}
-
+		parent->base.active--;
+		script_event(parent, s->node, "error");
+		continue_parsing(parent);
 		break;
 
 	default:
@@ -389,6 +508,7 @@ exec_src_script(html_content *c,
 	struct html_script *nscript;
 	bool async;
 	bool defer;
+	dom_html_script_element_flags flags = 0;
 	enum html_script_type script_type;
 	hlcache_handle_callback script_cb;
 	dom_hubbub_error ret = DOM_HUBBUB_OK;
@@ -427,7 +547,10 @@ exec_src_script(html_content *c,
 		return DOM_HUBBUB_OK; /* dom error */
 	}
 
-	if (c->parse_completed) {
+	dom_html_script_element_get_flags((dom_html_script_element *)node,
+			&flags);
+	if (c->parse_completed || (c->xml == false && (flags &
+			DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0)) {
 		/* After parse completed, all scripts are essentially async */
 		async = true;
 		defer = false;
@@ -456,7 +579,7 @@ exec_src_script(html_content *c,
 		}
 	}
 
-	nscript = html_process_new_script(c, mimetype, script_type);
+	nscript = html_process_new_script(c, node, mimetype, script_type);
 	if (nscript == NULL) {
 		nsurl_unref(joined);
 		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
@@ -498,6 +621,7 @@ exec_src_script(html_content *c,
 			break;
 
 		case HTML_SCRIPT_ASYNC:
+			nscript->loading = true;
 			break;
 
 		case HTML_SCRIPT_DEFER:
@@ -516,8 +640,7 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 {
 	dom_string *script;
 	dom_exception exc; /* returned by libdom functions */
-	struct lwc_string_s *lwcmimetype;
-	script_handler_t *script_handler;
+	dom_html_script_element_flags flags = 0;
 	struct html_script *nscript;
 
 	/* does not appear to be a src so script is inline content */
@@ -526,7 +649,7 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 		return DOM_HUBBUB_OK; /* no contents, skip */
 	}
 
-	nscript = html_process_new_script(c, mimetype, HTML_SCRIPT_INLINE);
+	nscript = html_process_new_script(c, node, mimetype, HTML_SCRIPT_INLINE);
 	if (nscript == NULL) {
 		dom_string_unref(script);
 
@@ -536,26 +659,37 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
 	}
 
 	nscript->data.string = script;
-	nscript->already_started = true;
-
-	/* ensure script handler for content type */
-	exc = dom_string_intern(mimetype, &lwcmimetype);
-	if (exc != DOM_NO_ERR) {
-		return DOM_HUBBUB_DOM;
+	dom_html_script_element_get_flags((dom_html_script_element *)node,
+			&flags);
+	if (c->waiting_script == 0 && c->parse_completed == false &&
+			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED)
+			!= 0 && scripts_running == 0 &&
+			html_css_blocks_scripts(c)) {
+		c->waiting_script = c->scripts_count;
+		c->base.active++;
+		return DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED;
 	}
-
-	script_handler = select_script_handler(content_factory_type_from_mime_type(lwcmimetype));
-	lwc_string_unref(lwcmimetype);
-
-	if (script_handler != NULL) {
-		script_handler(c->jsthread,
-			       (const uint8_t *)dom_string_data(script),
-			       dom_string_byte_length(script),
-			       "?inline script?");
-	}
+	run_inline_script(c, c->scripts_count - 1);
 	return DOM_HUBBUB_OK;
 }
 
+
+/* exported internal interface documented in html/html_internal.h */
+bool html_run_module(html_content *c, dom_node *node)
+{
+	dom_string *type = NULL;
+	bool module;
+
+	if (c->jsthread == NULL || dom_element_get_attribute(node,
+			corestring_dom_type, &type) != DOM_NO_ERR ||
+			type == NULL)
+		return false;
+	module = strcasecmp(dom_string_data(type), "module") == 0;
+	dom_string_unref(type);
+	if (module)
+		js_fire_event(c->jsthread, "module", c->document, node);
+	return module;
+}
 
 /**
  * process script node parser callback
@@ -569,6 +703,17 @@ html_process_script(void *ctx, dom_node *node)
 	dom_exception exc; /* returned by libdom functions */
 	dom_string *src, *mimetype;
 	dom_hubbub_error err = DOM_HUBBUB_OK;
+
+	void *done = NULL;
+
+	if (is_in_template(node))
+		return DOM_HUBBUB_OK;
+	dom_node_get_user_data(node, corestring_dom___ns_key_script_done,
+			&done);
+	if (done != NULL)
+		return DOM_HUBBUB_OK;
+	dom_node_set_user_data(node, corestring_dom___ns_key_script_done,
+			(void *)1, NULL, &done);
 
 	/* ensure javascript context is available */
 	/* We should only ever be here if scripting was enabled for this
@@ -593,6 +738,13 @@ html_process_script(void *ctx, dom_node *node)
 	if (exc != DOM_NO_ERR || mimetype == NULL) {
 		mimetype = dom_string_ref(corestring_dom_text_javascript);
 	}
+
+	if (is_plain_script(node, mimetype) == false) {
+		dom_string_unref(mimetype);
+		return DOM_HUBBUB_OK;
+	}
+	dom_string_unref(mimetype);
+	mimetype = dom_string_ref(corestring_dom_text_javascript);
 
 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
 	if (exc != DOM_NO_ERR || src == NULL) {
@@ -638,6 +790,7 @@ nserror html_script_free(html_content *html)
 	unsigned int i;
 
 	for (i = 0; i != html->scripts_count; i++) {
+		dom_node_unref(html->scripts[i].node);
 		if (html->scripts[i].mimetype != NULL) {
 			dom_string_unref(html->scripts[i].mimetype);
 		}
