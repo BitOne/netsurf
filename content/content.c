@@ -1146,6 +1146,24 @@ const char *content__get_status_message(struct content *c)
 }
 
 
+/* exported interface documented in content.h */
+float content_get_shape(hlcache_handle *h)
+{
+	const struct content *c = hlcache_handle_get_content(h);
+
+	return c == NULL ? 0 : c->shape;
+}
+
+
+/* exported interface documented in content.h */
+float content_get_ratio(hlcache_handle *h)
+{
+	const struct content *c = hlcache_handle_get_content(h);
+
+	return c == NULL ? 0 : c->ratio;
+}
+
+
 /* exported interface documented in content/content.h */
 int content_get_width(hlcache_handle *h)
 {

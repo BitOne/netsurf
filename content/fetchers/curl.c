@@ -44,6 +44,7 @@
 #include <libwapcaplet/libwapcaplet.h>
 #include <nsutils/time.h>
 
+#include "utils/ascii.h"
 #include "utils/corestrings.h"
 #include "utils/hashmap.h"
 #include "utils/nsoption.h"
@@ -271,6 +272,7 @@ struct curl_fetch_info {
 	NSCURL_POSTDATA_T *curl_postdata; /**< POST data in curl representation */
 
 	long http_code; /**< HTTP result code from cURL. */
+	char method[16]; /**< HTTP method, empty for the default */
 
 	uint64_t last_progress_update;	/**< Time of last progress update */
 	int cert_depth; /**< deepest certificate in use */
@@ -380,6 +382,28 @@ static bool fetch_curl_can_fetch(const nsurl *url)
 
 
 /**
+ * Read a body that scripts gave as digits, because it is not a text.
+ *
+ * \param digits  Two digits for each byte
+ * \param size    Updated to the number of bytes
+ * \return The bytes, or NULL if there is no memory
+ */
+static char *read_binary_body(const char *digits, long *size)
+{
+	size_t i, count = strlen(digits) / 2;
+	char *out = malloc(count + 1);
+
+	if (out == NULL)
+		return NULL;
+	for (i = 0; i < count; i++)
+		out[i] = ascii_hex_to_value_2_chars(digits[2 * i],
+				digits[2 * i + 1]);
+	out[count] = '\0';
+	*size = count;
+	return out;
+}
+
+/**
  * allocate postdata
  */
 static struct fetch_postdata *
@@ -392,7 +416,10 @@ fetch_curl_alloc_postdata(const char *post_urlenc,
 
 		if (post_urlenc) {
 			postdata->type = FETCH_POSTDATA_URLENC;
-			postdata->data.urlenc = strdup(post_urlenc);
+			postdata->size = -1;
+			postdata->data.urlenc = post_urlenc[0] == '\x01' ?
+					read_binary_body(post_urlenc + 1,
+					&postdata->size) : strdup(post_urlenc);
 			if (postdata->data.urlenc == NULL) {
 				free(postdata);
 				postdata = NULL;
@@ -516,6 +543,9 @@ fetch_curl_setup(struct fetch *parent_fetch,
 	if (fetch->host == NULL) {
 		goto failed;
 	}
+	const char *method = fetch_take_next_method();
+	snprintf(fetch->method, sizeof(fetch->method), "%s",
+			method != NULL ? method : "");
 	fetch->postdata = fetch_curl_alloc_postdata(post_urlenc, post_multipart);
 	if (fetch->postdata == NULL) {
 		goto failed;
@@ -541,6 +571,8 @@ fetch_curl_setup(struct fetch *parent_fetch,
 			 nsoption_charp(accept_language));
 		s[sizeof s - 1] = 0;
 		APPEND(fetch->headers, s);
+	} else {
+		APPEND(fetch->headers, "Accept-Language: en-US,en;q=0.5");
 	}
 
 	if (nsoption_charp(accept_charset) != NULL &&
@@ -1190,16 +1222,25 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 		return code;					\
 	}
 
+	SETOPT(CURLOPT_NOBODY, 0L);
 	switch (f->postdata->type) {
 	case FETCH_POSTDATA_NONE:
-		SETOPT(CURLOPT_POSTFIELDS, NULL);
 		SETOPT(NSCURL_POSTDATA_CURLOPT, NULL);
+		if (strcmp(f->method, "POST") == 0 ||
+				strcmp(f->method, "PUT") == 0) {
+			SETOPT(CURLOPT_HTTPGET, 0L);
+			SETOPT(CURLOPT_POSTFIELDSIZE, 0L);
+			SETOPT(CURLOPT_POSTFIELDS, "");
+			break;
+		}
+		SETOPT(CURLOPT_POSTFIELDS, NULL);
 		SETOPT(CURLOPT_HTTPGET, 1L);
 		break;
 
 	case FETCH_POSTDATA_URLENC:
 		SETOPT(NSCURL_POSTDATA_CURLOPT, NULL);
 		SETOPT(CURLOPT_HTTPGET, 0L);
+		SETOPT(CURLOPT_POSTFIELDSIZE, f->postdata->size);
 		SETOPT(CURLOPT_POSTFIELDS, f->postdata->data.urlenc);
 		break;
 
@@ -1214,6 +1255,10 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
 		SETOPT(NSCURL_POSTDATA_CURLOPT, f->curl_postdata);
 		break;
 	}
+	if (strcmp(f->method, "HEAD") == 0)
+		SETOPT(CURLOPT_NOBODY, 1L);
+	SETOPT(CURLOPT_CUSTOMREQUEST, f->method[0] == 0 ||
+			strcmp(f->method, "HEAD") == 0 ? NULL : f->method);
 	return code;
 }
 
@@ -1241,6 +1286,7 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 	SETOPT(CURLOPT_WRITEHEADER, f);
 	SETOPT(NSCURLOPT_PROGRESS_DATA, f);
 	SETOPT(CURLOPT_HTTPHEADER, f->headers);
+	SETOPT(CURLOPT_USERAGENT, user_agent_string());
 	code = fetch_curl_set_postdata(f);
 	if (code != CURLE_OK) {
 		return code;
@@ -1567,7 +1613,7 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 	}
 
 	/* handle HTTP 401 (Authentication errors) */
-	if (http_code == HTTP_RESPONSE_UNAUTHORIZED) {
+	if (http_code == HTTP_RESPONSE_UNAUTHORIZED && f->realm != NULL) {
 		msg.type = FETCH_AUTH;
 		msg.data.auth.realm = f->realm;
 		fetch_send_callback(&msg, f->fetch_handle);
@@ -1780,7 +1826,14 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
 }
 
 
+/** Wait until data arrives or can be sent. Returns false if none came. */
+static bool fetch_curl_wait(int ms)
+{
+	int ready = 0;
 
+	return curl_multi_poll(fetch_curl_multi, NULL, 0, ms, &ready) ==
+			CURLM_OK && ready > 0;
+}
 
 /**
  * Callback function for fetch progress.
@@ -2041,6 +2094,7 @@ nserror fetch_curl_register(void)
 		.abort = fetch_curl_abort,
 		.free = fetch_curl_free,
 		.poll = fetch_curl_poll,
+		.wait = fetch_curl_wait,
 		.fdset = fetch_curl_fdset,
 		.finalise = fetch_curl_finalise
 	};

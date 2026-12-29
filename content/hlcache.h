@@ -167,6 +167,19 @@ nserror hlcache_handle_replace_callback(hlcache_handle *handle,
 struct content *hlcache_handle_get_content(const hlcache_handle *handle);
 
 /**
+ * Get another handle of the content of a handle.
+ *
+ * It gets no messages for what has happened before.
+ *
+ * \param handle  handle with a content
+ * \param cb      callback of the new handle
+ * \param pw      context of the callback
+ * \return the new handle, or NULL
+ */
+hlcache_handle *hlcache_handle_share(hlcache_handle *handle,
+		hlcache_handle_callback cb, void *pw);
+
+/**
  * Clone a high level cache handle.
  *
  * \param handle The handle to clone.

@@ -39,6 +39,7 @@
 #include <strings.h>
 #include <time.h>
 #include <libwapcaplet/libwapcaplet.h>
+#include <nsutils/time.h>
 
 #include "utils/config.h"
 #include "utils/corestrings.h"
@@ -47,10 +48,12 @@
 #include "utils/messages.h"
 #include "utils/nsurl.h"
 #include "utils/ring.h"
+#include "utils/utils.h"
 #include "netsurf/misc.h"
 #include "desktop/gui_internal.h"
 
 #include "content/fetch.h"
+#include "content/adblock.h"
 #include "content/fetchers.h"
 #include "content/fetchers/resource.h"
 #include "content/fetchers/about/about.h"
@@ -259,22 +262,101 @@ static bool fetch_dispatch_jobs(void)
 	return (all_active > 0);
 }
 
-static void fetcher_poll(void *unused)
+/** Let all fetchers do what they can do now. */
+static void poll_fetchers(void)
 {
 	int fetcherd;
 
-	if (fetch_dispatch_jobs()) {
-		NSLOG(fetch, DEBUG, "Polling fetchers");
-		for (fetcherd = 0; fetcherd < MAX_FETCHERS; fetcherd++) {
-			if (fetchers[fetcherd].refcount > 0) {
-				/* fetcher present */
-				fetchers[fetcherd].ops.poll(fetchers[fetcherd].scheme);
-			}
+	NSLOG(fetch, DEBUG, "Polling fetchers");
+	for (fetcherd = 0; fetcherd < MAX_FETCHERS; fetcherd++) {
+		if (fetchers[fetcherd].refcount > 0) {
+			/* fetcher present */
+			fetchers[fetcherd].ops.poll(fetchers[fetcherd].scheme);
 		}
+	}
+}
+
+/** Wait for data. Returns false if there is none after some time. */
+static bool wait_for_data(int ms)
+{
+	int i;
+
+	for (i = 0; i < MAX_FETCHERS; i++)
+		if (fetchers[i].refcount > 0 && fetchers[i].ops.wait != NULL)
+			return fetchers[i].ops.wait(ms);
+	return false;
+}
+
+/** Time without polling, in ms, after which fetches get time to catch up */
+#define LONG_PAUSE 100
+
+/** Longest time they get, in ms */
+#define MOST_TIME 200
+
+/** Longest wait for the next data while they catch up, in ms */
+#define DATA_WAIT 40
+
+/**
+ * Let the fetchers work.
+ *
+ * A fetch needs many steps. If the page kept the browser busy, one step at a
+ * time would make it very slow, so it gets part of the time that was lost.
+ */
+static void fetcher_poll(void *unused)
+{
+	static uint64_t last;
+	uint64_t start, now;
+	int spare;
+
+	if (fetch_dispatch_jobs()) {
+		nsu_getmonotonic_ms(&start);
+		spare = last != 0 && start - last > LONG_PAUSE ?
+				min((start - last) / 3, MOST_TIME) : 0;
+		poll_fetchers();
+		nsu_getmonotonic_ms(&now);
+		while (now - start < (uint64_t)spare &&
+				wait_for_data(DATA_WAIT) &&
+				fetch_dispatch_jobs()) {
+			poll_fetchers();
+			nsu_getmonotonic_ms(&now);
+		}
+		last = now;
 
 		/* schedule active fetchers to run again in 10ms */
 		guit->misc->schedule(SCHEDULE_TIME, fetcher_poll, NULL);
+	} else {
+		last = 0;
 	}
+}
+
+/* exported interface documented in content/fetch.h */
+bool fetch_wait(int ms)
+{
+	uint64_t start, now;
+
+	if (fetch_ring == NULL)
+		return false;
+	nsu_getmonotonic_ms(&start);
+	if (wait_for_data(min(ms, SCHEDULE_TIME))) {
+		guit->misc->schedule(0, fetcher_poll, NULL);
+		return true;
+	}
+	nsu_getmonotonic_ms(&now);
+	return now > start;
+}
+
+/* exported interface documented in content/fetch.h */
+void fetch_poll_scheme(lwc_string *scheme)
+{
+	int i;
+	bool same;
+
+	fetch_dispatch_jobs();
+	for (i = 0; i < MAX_FETCHERS; i++)
+		if (fetchers[i].refcount > 0 && lwc_string_isequal(
+				fetchers[i].scheme, scheme, &same) ==
+				lwc_error_ok && same)
+			fetchers[i].ops.poll(fetchers[i].scheme);
 }
 
 /******************************************************************************
@@ -380,6 +462,24 @@ fetcher_add(lwc_string *scheme, const struct fetcher_operation_table *ops)
 	return NSERROR_OK;
 }
 
+/** HTTP method of the next fetch. */
+static const char *next_method;
+
+/* exported interface documented in content/fetch.h */
+void fetch_set_next_method(const char *method)
+{
+	next_method = method;
+}
+
+/* exported interface documented in content/fetch.h */
+const char *fetch_take_next_method(void)
+{
+	const char *method = next_method;
+
+	next_method = NULL;
+	return method;
+}
+
 /* exported interface documented in content/fetch.h */
 nserror
 fetch_fdset(fd_set *read_fd_set,
@@ -442,6 +542,85 @@ fetch_fdset(fd_set *read_fd_set,
 	*maxfd_out = maxfd;
 
 	return NSERROR_OK;
+}
+
+/** Get the header that says how far a server is from the page. */
+static const char *site_header(nsurl *url, nsurl *referer)
+{
+	const nsurl_component origin = NSURL_SCHEME | NSURL_HOST | NSURL_PORT;
+
+	if (referer == NULL || strncmp(nsurl_access(referer), "http", 4) != 0)
+		return "Sec-Fetch-Site: none";
+	if (nsurl_compare(url, referer, origin))
+		return "Sec-Fetch-Site: same-origin";
+	if (nsurl_compare(url, referer, NSURL_SCHEME) &&
+			adblock_same_site(nsurl_access(url),
+			nsurl_access(referer)))
+		return "Sec-Fetch-Site: same-site";
+	return "Sec-Fetch-Site: cross-site";
+}
+
+/* exported interface documented in content/fetch.h */
+int fetch_type_headers(nsurl *url, nsurl *referer, unsigned int type,
+		const char *headers[FETCH_TYPE_HEADERS])
+{
+	static const struct {
+		unsigned int type;
+		const char *accept, *dest, *mode;
+	} kinds[] = {
+		{ 0, "Accept: text/html,application/xhtml+xml,"
+			"application/xml;q=0.9,*/*;q=0.8",
+			"Sec-Fetch-Dest: document",
+			"Sec-Fetch-Mode: navigate" },
+		{ ADBLOCK_FRAME, "Accept: text/html,application/xhtml+xml,"
+			"application/xml;q=0.9,*/*;q=0.8",
+			"Sec-Fetch-Dest: iframe",
+			"Sec-Fetch-Mode: navigate" },
+		{ ADBLOCK_SCRIPT, "Accept: */*", "Sec-Fetch-Dest: script",
+			"Sec-Fetch-Mode: no-cors" },
+		{ ADBLOCK_STYLE, "Accept: text/css,*/*;q=0.1",
+			"Sec-Fetch-Dest: style", "Sec-Fetch-Mode: no-cors" },
+		{ ADBLOCK_IMAGE, "Accept: image/webp,image/png,"
+			"image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+			"Sec-Fetch-Dest: image", "Sec-Fetch-Mode: no-cors" },
+		{ ADBLOCK_REQUEST, NULL, "Sec-Fetch-Dest: empty",
+			"Sec-Fetch-Mode: cors" },
+		{ ADBLOCK_OTHER, "Accept: */*", "Sec-Fetch-Dest: font",
+			"Sec-Fetch-Mode: cors" }
+	};
+	size_t i;
+	int count = 0;
+
+	for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+		if (kinds[i].type == type)
+			break;
+	if (i == sizeof(kinds) / sizeof(kinds[0]))
+		return 0;
+	if (kinds[i].accept != NULL)
+		headers[count++] = kinds[i].accept;
+	if (strncmp(nsurl_access(url), "https:", 6) != 0)
+		return count;
+	headers[count++] = kinds[i].dest;
+	headers[count++] = kinds[i].mode;
+	headers[count++] = site_header(url, referer);
+	return count;
+}
+
+/* exported interface documented in content/fetch.h */
+bool fetch_is_blocked(nsurl *url, nsurl *referer, unsigned int type)
+{
+	return type != 0 && referer != NULL &&
+			nsoption_bool(block_advertisements) &&
+			adblock_blocks(nsurl_access(url), nsurl_access(referer),
+			type);
+}
+
+/* exported interface documented in content/fetch.h */
+nsurl *fetch_blocked_url(void)
+{
+	nsurl *url;
+
+	return nsurl_create("data:blocked", &url) == NSERROR_OK ? url : NULL;
 }
 
 /* exported interface documented in content/fetch.h */
@@ -523,8 +702,8 @@ fetch_start(nsurl *url,
 	/* Ask the queue to run. */
 	if (fetch_dispatch_jobs()) {
 		NSLOG(fetch, DEBUG, "scheduling poll");
-		/* schedule active fetchers to run again in 10ms */
-		guit->misc->schedule(10, fetcher_poll, NULL);
+		/* schedule active fetchers to run at once */
+		guit->misc->schedule(0, fetcher_poll, NULL);
 	}
 
 	*fetch_out = fetch;

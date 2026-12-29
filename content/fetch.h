@@ -123,6 +123,8 @@ struct fetch_multipart_data {
  */
 struct fetch_postdata {
 	fetch_postdata_type type;
+	/** Bytes of a POST string that is not a text, or -1 */
+	long size;
 	union {
 		/** Url encoded POST string if type is FETCH_POSTDATA_URLENC */
 		char *urlenc;
@@ -133,6 +135,47 @@ struct fetch_postdata {
 
 
 typedef void (*fetch_callback)(const fetch_msg *msg, void *p);
+
+/**
+ * Wait for the data of the fetches that are active.
+ *
+ * \param ms  the longest time to wait, the wait can be much shorter
+ * \return false if it did not wait, because there is nothing to wait for
+ */
+bool fetch_wait(int ms);
+
+/** The most headers that fetch_type_headers() gives. */
+#define FETCH_TYPE_HEADERS 4
+
+/**
+ * Get the headers that tell a server what a request is for.
+ *
+ * \param url      address of the request
+ * \param referer  address of the page, or NULL
+ * \param type     type of the request, see enum adblock_type, 0 for a page
+ * \param headers  gets the headers, constant texts
+ * \return number of headers
+ */
+int fetch_type_headers(struct nsurl *url, struct nsurl *referer,
+		unsigned int type, const char *headers[FETCH_TYPE_HEADERS]);
+
+/**
+ * Find out whether the blocking of advertisements stops a request.
+ *
+ * \param url      address of the request
+ * \param referer  address of the page, or NULL
+ * \param type     type of the request, see enum adblock_type
+ * \return true when the request must not be sent
+ */
+bool fetch_is_blocked(struct nsurl *url, struct nsurl *referer,
+		unsigned int type);
+
+/**
+ * Get an address that always fails, to use for a blocked request.
+ *
+ * \return address with a reference for the caller, NULL without memory
+ */
+struct nsurl *fetch_blocked_url(void);
 
 /**
  * Start fetching data for the given URL.
@@ -175,6 +218,16 @@ nserror fetch_start(nsurl *url, nsurl *referer, fetch_callback callback,
  * Abort a fetch.
  */
 void fetch_abort(struct fetch *f);
+
+/**
+ * Set the HTTP method of the next fetch, NULL for the default.
+ *
+ * The text must stay valid until the fetch has started.
+ */
+void fetch_set_next_method(const char *method);
+
+/** Take the HTTP method for the fetch that starts now. */
+const char *fetch_take_next_method(void);
 
 
 /**
@@ -244,6 +297,13 @@ void fetch_send_callback(const fetch_msg *msg, struct fetch *fetch);
  * remove a queued fetch
  */
 void fetch_remove_from_queues(struct fetch *fetch);
+
+/**
+ * Let the fetcher of one scheme work now, without the main loop.
+ *
+ * \param scheme  The scheme
+ */
+void fetch_poll_scheme(lwc_string *scheme);
 
 /**
  * Free a fetch structure and associated resources.

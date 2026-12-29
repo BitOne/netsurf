@@ -39,7 +39,8 @@
  */
 bool fetch_about_blank_handler(struct fetch_about_context *ctx)
 {
-	const char buffer[2] = { ' ', '\0' };
+	static const char buffer[] =
+			"<html><head></head><body></body></html>";
 
 	/* content is going to return ok */
 	fetch_about_set_http_code(ctx, 200);

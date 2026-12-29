@@ -24,6 +24,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "utils/http.h"
 #include "utils/log.h"
@@ -37,6 +38,7 @@
 
 #include "content/mimesniff.h"
 #include "content/hlcache.h"
+#include "content/adblock.h"
 // Note, this is *ONLY* so that we can abort cleanly during shutdown of the cache
 #include "content/content_protected.h"
 #include "content/content_factory.h"
@@ -76,6 +78,9 @@ struct hlcache_entry {
 
 	hlcache_entry *next;		/**< Next sibling */
 	hlcache_entry *prev;		/**< Previous sibling */
+
+	hlcache_entry *next_shared;	/**< Next content that can be shared */
+	hlcache_entry *prev_shared;	/**< Previous one */
 };
 
 /** Current state of the cache.
@@ -87,6 +92,9 @@ struct hlcache_s {
 
 	/** List of cached content objects */
 	hlcache_entry *content_list;
+
+	/** List of the contents that can be shared */
+	hlcache_entry *shared_list;
 
 	/** Ring of retrieval contexts */
 	hlcache_retrieval_ctx *retrieval_ctx_ring;
@@ -104,6 +112,71 @@ static struct hlcache_s *hlcache = NULL;
  * High-level cache internals						      *
  ******************************************************************************/
 
+
+/** Whether unused pages will be destroyed soon */
+static bool page_clean_planned;
+
+/** Put a new entry in the lists. */
+static void hlcache_insert_entry(hlcache_entry *entry)
+{
+	entry->prev = NULL;
+	entry->next = hlcache->content_list;
+	if (hlcache->content_list != NULL)
+		hlcache->content_list->prev = entry;
+	hlcache->content_list = entry;
+
+	entry->prev_shared = NULL;
+	entry->next_shared = NULL;
+	if (content_is_shareable(entry->content)) {
+		entry->next_shared = hlcache->shared_list;
+		if (hlcache->shared_list != NULL)
+			hlcache->shared_list->prev_shared = entry;
+		hlcache->shared_list = entry;
+	}
+}
+
+/** Destroy a content that nobody uses, with its entry. */
+static void hlcache_destroy_entry(hlcache_entry *entry)
+{
+	if (entry->prev == NULL)
+		hlcache->content_list = entry->next;
+	else
+		entry->prev->next = entry->next;
+
+	if (entry->next != NULL)
+		entry->next->prev = entry->prev;
+
+	if (hlcache->shared_list == entry)
+		hlcache->shared_list = entry->next_shared;
+	else if (entry->prev_shared != NULL)
+		entry->prev_shared->next_shared = entry->next_shared;
+
+	if (entry->next_shared != NULL)
+		entry->next_shared->prev_shared = entry->prev_shared;
+
+	content_destroy(entry->content);
+	free(entry);
+}
+
+/**
+ * Destroy the unused contents that cannot be shared, like pages. They are never
+ * used again, and pages hold much memory.
+ */
+static void hlcache_clean_pages(void *pw)
+{
+	hlcache_entry *entry, *next;
+
+	page_clean_planned = false;
+	for (entry = hlcache->content_list; entry != NULL; entry = next) {
+		next = entry->next;
+		if (entry->content != NULL &&
+		    content_count_users(entry->content) == 0 &&
+		    content__get_status(entry->content) !=
+		    CONTENT_STATUS_LOADING &&
+		    content_is_shareable(entry->content) == false)
+			hlcache_destroy_entry(entry);
+	}
+}
 
 /**
  * Attempt to clean the cache
@@ -137,20 +210,7 @@ static void hlcache_clean(void *force_clean_flag)
 		 * the cache fits in the configured cache size limit.
 		 */
 
-		/* Remove entry from cache */
-		if (entry->prev == NULL)
-			hlcache->content_list = entry->next;
-		else
-			entry->prev->next = entry->next;
-
-		if (entry->next != NULL)
-			entry->next->prev = entry->prev;
-
-		/* Destroy content */
-		content_destroy(entry->content);
-
-		/* Destroy entry */
-		free(entry);
+		hlcache_destroy_entry(entry);
 	}
 
 	/* Attempt to clean the llcache */
@@ -230,7 +290,8 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 	nserror error = NSERROR_OK;
 
 	/* Search list of cached contents for a suitable one */
-	for (entry = hlcache->content_list; entry != NULL; entry = entry->next) {
+	for (entry = hlcache->shared_list; entry != NULL;
+			entry = entry->next_shared) {
 		hlcache_handle entry_handle = { entry, NULL, NULL };
 		const llcache_handle *entry_llcache;
 
@@ -239,10 +300,6 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 
 		/* Ignore contents in the error state */
 		if (content_get_status(&entry_handle) == CONTENT_STATUS_ERROR)
-			continue;
-
-		/* Ensure that content is shareable */
-		if (content_is_shareable(entry->content) == false)
 			continue;
 
 		/* Ensure that quirks mode is acceptable */
@@ -275,11 +332,7 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
 		}
 
 		/* Insert into cache */
-		entry->prev = NULL;
-		entry->next = hlcache->content_list;
-		if (hlcache->content_list != NULL)
-			hlcache->content_list->prev = entry;
-		hlcache->content_list = entry;
+		hlcache_insert_entry(entry);
 
 		/* Signal to caller that we created a content */
 		error = NSERROR_NEED_DATA;
@@ -350,8 +403,20 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 {
 	content_type type = CONTENT_NONE;
 	nserror error = NSERROR_OK;
+	lwc_string *document_type = NULL;
 
 	ctx->migrate_target = true;
+
+	/* an SVG file is a document where a page is accepted */
+	if (effective_type != NULL &&
+	    (ctx->accepted_types & CONTENT_HTML) != 0 &&
+	    lwc_string_length(effective_type) == 13 &&
+	    strncasecmp(lwc_string_data(effective_type),
+			"image/svg+xml", 13) == 0 &&
+	    lwc_intern_string("application/x-svg-document", 26,
+			&document_type) == lwc_error_ok) {
+		effective_type = document_type;
+	}
 
 	if ((effective_type != NULL) &&
 	    hlcache_type_is_acceptable(effective_type,
@@ -408,6 +473,8 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
 	}
 
 	ctx->migrate_target = false;
+	if (document_type != NULL)
+		lwc_string_unref(document_type);
 
 	/* No longer require retrieval context */
 	RING_REMOVE(hlcache->retrieval_ctx_ring, ctx);
@@ -574,6 +641,8 @@ void hlcache_stop(void)
 {
 	/* Remove the hlcache_clean schedule */
 	guit->misc->schedule(-1, hlcache_clean, NULL);
+	guit->misc->schedule(-1, hlcache_clean_pages, NULL);
+	page_clean_planned = true;
 }
 
 /* See hlcache.h for documentation */
@@ -662,6 +731,8 @@ void hlcache_finalise(void)
 
 	/* De-schedule ourselves */
 	guit->misc->schedule(-1, hlcache_clean, NULL);
+	guit->misc->schedule(-1, hlcache_clean_pages, NULL);
+	page_clean_planned = true;
 
 	free(hlcache);
 	hlcache = NULL;
@@ -709,6 +780,15 @@ hlcache_handle_retrieve(nsurl *url,
 		ctx->child.quirks = child->quirks;
 	}
 
+	if (accepted_types == CONTENT_SCRIPT)
+		flags |= ADBLOCK_SCRIPT << 8;
+	else if (accepted_types == CONTENT_CSS)
+		flags |= ADBLOCK_STYLE << 8;
+	else if (accepted_types == CONTENT_IMAGE)
+		flags |= ADBLOCK_IMAGE << 8;
+	else if (accepted_types != CONTENT_ANY)
+		flags |= ADBLOCK_OTHER << 8;
+
 	ctx->flags = flags;
 	ctx->accepted_types = accepted_types;
 
@@ -738,6 +818,10 @@ nserror hlcache_handle_release(hlcache_handle *handle)
 	if (handle->entry != NULL) {
 		content_remove_user(handle->entry->content,
 				hlcache_content_callback, handle);
+		if (page_clean_planned == false) {
+			page_clean_planned = true;
+			guit->misc->schedule(200, hlcache_clean_pages, NULL);
+		}
 	} else {
 		RING_ITERATE_START(struct hlcache_retrieval_ctx,
 				   hlcache->retrieval_ctx_ring,
@@ -840,16 +924,34 @@ nserror hlcache_handle_abort(hlcache_handle *handle)
 
 		entry->content = clone;
 		handle->entry = entry;
-		entry->prev = NULL;
-		entry->next = hlcache->content_list;
-		if (hlcache->content_list != NULL)
-			hlcache->content_list->prev = entry;
-		hlcache->content_list = entry;
+		hlcache_insert_entry(entry);
 
 		c = clone;
 	}
 
 	return content_abort(c);
+}
+
+/* See hlcache.h for documentation */
+hlcache_handle *hlcache_handle_share(hlcache_handle *handle,
+		hlcache_handle_callback cb, void *pw)
+{
+	hlcache_handle *other;
+
+	if (handle->entry == NULL || handle->entry->content == NULL)
+		return NULL;
+	other = calloc(1, sizeof(*other));
+	if (other == NULL)
+		return NULL;
+	other->entry = handle->entry;
+	other->cb = cb;
+	other->pw = pw;
+	if (content_add_user(handle->entry->content, hlcache_content_callback,
+			other) == false) {
+		free(other);
+		return NULL;
+	}
+	return other;
 }
 
 /* See hlcache.h for documentation */

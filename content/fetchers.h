@@ -97,6 +97,16 @@ struct fetcher_operation_table {
 		     fd_set *error_set);
 
 	/**
+	 * Wait until there is something to do for the fetches.
+	 *
+	 * May be NULL.
+	 *
+	 * \param ms  longest time to wait
+	 * \return whether there is something to do
+	 */
+	bool (*wait)(int ms);
+
+	/**
 	 * Finalise the fetcher.
 	 */
 	void (*finalise)(lwc_string *scheme);

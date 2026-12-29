@@ -60,7 +60,9 @@ enum llcache_retrieve_flag {
 	/**< No error pages */
 	LLCACHE_RETRIEVE_NO_ERROR_PAGES = (1 << 2),
 	/**< Stream data (implies that object is not cacheable) */
-	LLCACHE_RETRIEVE_STREAM_DATA    = (1 << 3)
+	LLCACHE_RETRIEVE_STREAM_DATA    = (1 << 3),
+	/** Bits with the enum adblock_type of the request */
+	LLCACHE_RETRIEVE_TYPE_MASK      = (255 << 8)
 };
 
 /** Low-level cache event types */
@@ -178,6 +180,13 @@ void llcache_finalise(void);
 void llcache_clean(bool purge);
 
 /**
+ * Tell the users of one address about its new data now, without the main loop.
+ *
+ * \param url  The address
+ */
+void llcache_notify_url(struct nsurl *url);
+
+/**
  * Retrieve a handle for a low-level cache object
  *
  * \param url      URL of the object to fetch
@@ -254,6 +263,14 @@ nserror llcache_handle_invalidate_cache_data(llcache_handle *handle);
  * \return Post-redirect URL of cache object or NULL if no object
  */
 nsurl *llcache_handle_get_url(const llcache_handle *handle);
+
+/**
+ * Get the HTTP status of a low-level cache object.
+ *
+ * \param handle  Handle to get the status from
+ * \return status such as 404, or 0 if it is not known
+ */
+long llcache_handle_get_http_code(const llcache_handle *handle);
 
 /**
  * Retrieve source data of a low-level cache object

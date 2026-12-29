@@ -171,6 +171,7 @@ struct llcache_object {
 	llcache_object *next;	     /**< Next in list */
 
 	nsurl *url;		     /**< Post-redirect URL for object */
+	bool mobile;		     /**< Asked for as a phone */
 
 	/** \todo We need a generic dynamic buffer object */
 	uint8_t *source_data;	     /**< Source data for object */
@@ -195,6 +196,8 @@ struct llcache_object {
 
 	llcache_header *headers;     /**< Fetch headers */
 	size_t num_headers;	     /**< Number of fetch headers */
+
+	long http_code; /**< Status of the last response, 0 if unknown */
 
 	/* Instrumentation. These elements are strictly for information
 	 * to improve the cache performance and to provide performance
@@ -429,6 +432,7 @@ static nserror llcache_object_new(nsurl *url, llcache_object **result)
 	NSLOG(llcache, DEBUG, "Created object %p (%s)", obj, nsurl_access(url));
 
 	obj->url = nsurl_ref(url);
+	obj->mobile = nsoption_bool(mobile_sites);
 
 	*result = obj;
 
@@ -866,15 +870,27 @@ static nserror get_referer_header(nsurl *url, nsurl *referer, char **header_out)
 		match2 = false;
 	}
 	if (match == true || (match1 == true && match2 == true)) {
+		const nsurl_component origin = NSURL_SCHEME | NSURL_HOST |
+				NSURL_PORT;
 		const size_t len = SLEN("Referer: ") +
 			nsurl_length(referer) + 1;
+		const char *page = nsurl_access(referer);
+		size_t shown = strlen(page);
+
+		if (nsurl_compare(url, referer, origin) == false &&
+				strstr(page, "://") != NULL) {
+			shown = strstr(page, "://") + 3 - page;
+			shown += strcspn(page + shown, "/?#");
+			if (page[shown] == '/')
+				shown++;
+		}
 
 		header = malloc(len);
 		if (header == NULL) {
 			res = NSERROR_NOMEM;
 		} else {
-			snprintf(header, len, "Referer: %s",
-				 nsurl_access(referer));
+			snprintf(header, len, "Referer: %.*s", (int) shown,
+				 page);
 
 			*header_out = header;
 			res = NSERROR_OK;
@@ -905,8 +921,13 @@ static nserror llcache_object_refetch(llcache_object *object)
 	const char *urlenc = NULL;
 	struct fetch_multipart_data *multipart = NULL;
 	char **headers = NULL;
-	int header_idx = 0;
+	int header_idx = 0, count;
 	nserror res;
+	nsurl *blocked = NULL;
+
+	if (fetch_is_blocked(object->url, object->fetch.referer,
+			(object->fetch.flags & LLCACHE_RETRIEVE_TYPE_MASK) >> 8))
+		blocked = fetch_blocked_url();
 
 	if (object->fetch.post != NULL) {
 		if (object->fetch.post->type == LLCACHE_POST_URL_ENCODED) {
@@ -917,7 +938,7 @@ static nserror llcache_object_refetch(llcache_object *object)
 	}
 
 	/* Generate headers */
-	headers = malloc(4 * sizeof(char *));
+	headers = malloc((4 + FETCH_TYPE_HEADERS) * sizeof(char *));
 	if (headers == NULL) {
 		return NSERROR_NOMEM;
 	}
@@ -966,7 +987,10 @@ static nserror llcache_object_refetch(llcache_object *object)
 			header_idx++;
 		}
 	}
-	headers[header_idx] = NULL;
+	count = fetch_type_headers(object->url, object->fetch.referer,
+			(object->fetch.flags & LLCACHE_RETRIEVE_TYPE_MASK) >> 8,
+			(const char **)headers + header_idx);
+	headers[header_idx + count] = NULL;
 
 	/* Reset cache control data */
 	llcache_invalidate_cache_control_data(object);
@@ -979,7 +1003,7 @@ static nserror llcache_object_refetch(llcache_object *object)
 	NSLOG(llcache, DEBUG, "Re-fetching %p", object);
 
 	/* Kick off fetch */
-	res = fetch_start(object->url,
+	res = fetch_start(blocked != NULL ? blocked : object->url,
 			  object->fetch.referer,
 			  llcache_fetch_callback,
 			  object,
@@ -990,6 +1014,9 @@ static nserror llcache_object_refetch(llcache_object *object)
 			  object->fetch.tried_with_tls_downgrade,
 			  (const char **)headers,
 			  &object->fetch.fetch);
+
+	if (blocked != NULL)
+		nsurl_unref(blocked);
 
 	/* Clean up cache-control headers */
 	while (--header_idx >= 0) {
@@ -1933,6 +1960,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
 
 		if ((newest == NULL ||
 		     obj->cache.req_time > newest->cache.req_time) &&
+		    obj->mobile == nsoption_bool(mobile_sites) &&
 		    nsurl_compare(obj->url, url,
 				  NSURL_COMPLETE) == true) {
 			newest = obj;
@@ -3098,13 +3126,15 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
 	llcache_event event;
 
 	if (llcache == NULL) {
-		NSLOG(llcache, CRITICAL, "Callback happened after llcache finalisation");
-		assert(false);
-		/* In case assertions are off, return here */
+		NSLOG(llcache, WARNING, "Callback happened after llcache finalisation");
 		return;
 	}
 
 	NSLOG(llcache, DEBUG, "Fetch event %d for %p", msg->type, object);
+
+	if ((msg->type == FETCH_DATA || msg->type == FETCH_FINISHED) &&
+			object->fetch.fetch != NULL)
+		object->http_code = fetch_http_code(object->fetch.fetch);
 
 	switch (msg->type) {
 	case FETCH_HEADER:
@@ -3740,6 +3770,23 @@ static void llcache_catch_up_all_users(void *ignored)
 	}
 }
 
+/* exported interface documented in content/llcache.h */
+void llcache_notify_url(nsurl *url)
+{
+	llcache_object *lists[] = { llcache->cached_objects,
+			llcache->uncached_objects };
+	llcache_object *object, *next;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		for (object = lists[i]; object != NULL; object = next) {
+			next = object->next;
+			if (nsurl_compare(object->url, url, NSURL_COMPLETE))
+				llcache_object_notify_users(object);
+		}
+	}
+}
+
 /**
  * Ask for ::llcache_catch_up_all_users to be scheduled ASAP to pump the
  * user state machines.
@@ -4237,6 +4284,12 @@ nserror llcache_handle_invalidate_cache_data(llcache_handle *handle)
 nsurl *llcache_handle_get_url(const llcache_handle *handle)
 {
 	return handle->object != NULL ? handle->object->url : NULL;
+}
+
+/* exported interface documented in content/llcache.h */
+long llcache_handle_get_http_code(const llcache_handle *handle)
+{
+	return handle->object != NULL ? handle->object->http_code : 0;
 }
 
 /* See llcache.h for documentation */

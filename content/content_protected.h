@@ -206,6 +206,18 @@ struct content {
 	 * Height dimension, if applicable.
 	 */
 	int height;
+
+	/**
+	 * Width divided by height of a picture without a size of its own.
+	 * It is 0 if there is a size, and negative if there is no shape too.
+	 */
+	float shape;
+
+	/**
+	 * Width divided by height of a picture, for a size with only one side
+	 * given. It is 0 if the size tells it, and negative if there is none.
+	 */
+	float ratio;
 	/**
 	 * Viewport width.
 	 */
