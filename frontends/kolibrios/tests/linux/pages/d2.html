@@ -1,0 +1,10 @@
+<!DOCTYPE html><html><head></head><body><div id=x></div><div id=y><div><div></div><div><div id=t></div></div></div></div><script>
+var L=x=>console.log(x),D=document;
+function S(css,type,first){var s=D.createElement('style');if(type)s.setAttribute('type','text/css');if(first)D.head.appendChild(s);[].concat(css).forEach(c=>s.appendChild(D.createTextNode(c)));if(!first)D.head.appendChild(s);return s}
+var C=(e,p)=>getComputedStyle(e)[p];
+S(['#auto { cursor: auto; }','#default { cursor: default; }','#bogus{cursor:bogus;}'],1);D.body.id="bogus";L("cursor auto "+C(D.body,'cursor'));D.body.id="default";L("cursor default "+C(D.body,'cursor'));
+D.body.id='a';S('@media all and (min-color: 0) { #a { text-transform: uppercase; } }',1);L("mq uppercase "+C(D.body,'textTransform'));
+S('@media all and (min-width: 0) { #a { z-index: 3; position:absolute} }',1);L("mq2 3 "+C(D.body,'zIndex'));
+S('#x ~ div div + div > div {z-index:5}');L("sel 5 "+C(D.getElementById('t'),'zIndex')+D.querySelectorAll('#x ~ div div + div > div').length);
+L("@end");
+</script>

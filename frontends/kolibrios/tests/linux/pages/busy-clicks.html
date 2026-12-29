@@ -1,0 +1,10 @@
+<!DOCTYPE html><title>Clicks while the page is busy</title>
+<style>body{height:600px;font:40px sans-serif}</style><p id=n>0 0 0
+<script>
+let down = 0, up = 0, click = 0;
+const show = () => n.textContent = `${down} ${up} ${click}`;
+addEventListener("mousedown", () => { down++; show(); });
+addEventListener("mouseup", () => { up++; show(); });
+addEventListener("click", () => { click++; show(); });
+setInterval(() => { const end = performance.now() + 900; while (performance.now() < end); }, 1000);
+</script>

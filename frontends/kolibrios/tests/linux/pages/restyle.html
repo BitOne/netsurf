@@ -1,0 +1,56 @@
+<!DOCTYPE html><meta charset=utf-8><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>
+<style>
+@font-face { font-family: A; src: url(/fonts/Ahem.ttf) }
+#one .x { color: rgb(1, 2, 3) }
+#two > div .x { color: rgb(4, 5, 6) }
+#own { width: 7px }
+.ex { width: 10ex; font: 20px A, serif }
+.in { font-size: 2ex; width: 1em }
+[id^=pre] * { text-indent: 5px }
+[data-a=on] .x { text-indent: 6px }
+[data-a~=two] .x { text-indent: 7px }
+[style*=green] .x { text-indent: 8px }
+:not([data-b=no]) > #in > .x { text-align: right }
+</style>
+<div id=box><div id=in></div></div><div id=e class=ex>x<p class=in id=f>y</p></div><div id=g class=ex>z</div><p id=h>plain</p>
+<script>
+const box = document.getElementById("box"), inner = document.getElementById("in");
+for (let i = 0; i < 100; i++) inner.appendChild(document.createElement("p")).className = "x";
+const last = inner.lastChild, color = () => getComputedStyle(last).color;
+test(() => {
+	assert_equals(color(), "rgb(0, 0, 0)");
+	box.id = "one"; assert_equals(color(), "rgb(1, 2, 3)");
+	box.id = "two"; assert_equals(color(), "rgb(4, 5, 6)");
+	box.id = "own"; assert_equals(color(), "rgb(0, 0, 0)");
+	assert_equals(getComputedStyle(box).width, "7px");
+	box.removeAttribute("id"); assert_equals(color(), "rgb(0, 0, 0)");
+	assert_not_equals(getComputedStyle(box).width, "7px");
+}, "an id changes what is inside");
+test(() => {
+	for (let i = 0; i < 200; i++) { box.id = "tmp" + i; box.removeAttribute("id"); }
+	box.id = "one"; assert_equals(color(), "rgb(1, 2, 3)");
+	box.id = "late"; assert_equals(color(), "rgb(0, 0, 0)", "late");
+	const s = document.head.appendChild(document.createElement("style"));
+	s.textContent = "#late .x { color: rgb(7, 8, 9) }";
+	assert_equals(color(), "rgb(7, 8, 9)");
+}, "an id that a later style sheet uses");
+const indent = () => getComputedStyle(last).textIndent;
+test(() => {
+	const want = (n, v, r) => { v === null ? box.removeAttribute(n) : box.setAttribute(n, v); assert_equals(indent(), r, n + "=" + v); };
+	want("id", "x", "0px"); want("id", "prefix", "5px"); want("id", "prefer", "5px"); want("id", "nope", "0px");
+	want("data-a", "off", "0px"); want("data-a", "on", "6px"); want("data-a", "one two", "7px"); want("data-a", null, "0px");
+	want("style", "color: red", "0px"); want("style", "color: green", "8px");
+	assert_equals(color(), "rgb(0, 128, 0)");
+	want("style", null, "0px");
+	assert_equals(getComputedStyle(last).textAlign, "right");
+	box.setAttribute("data-b", "no"); assert_equals(getComputedStyle(last).textAlign, "start");
+	box.setAttribute("data-b", "yes"); assert_equals(getComputedStyle(last).textAlign, "right");
+}, "selectors with values of attributes");
+promise_test(async () => {
+	await document.fonts.ready;
+	assert_equals(getComputedStyle(e).width, "160px");
+	assert_equals(getComputedStyle(g).width, "160px");
+	assert_equals(getComputedStyle(f).fontSize, "32px");
+	assert_equals(getComputedStyle(f).width, "32px");
+}, "lengths in ex follow a font that arrives");
+</script>

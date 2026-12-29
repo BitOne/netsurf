@@ -1,0 +1,5 @@
+<!DOCTYPE html><html><head><style>.z{visibility:hidden}.z,.zP{background:black}.zPP{background:red} .b p{border:1px solid!important}
+#n::after{position:absolute;top:18px;left:638px;content:"X";background:fuchsia;color:white}</style></head><body><div class=b><p id=a class=z>a</p><p id=b class=z>b</p></div>
+<map id=n><iframe style="float:left;width:0;height:0" src="d1.html"></iframe></map><p id=i>test,<span style="float:right;width:20px">x</span> a b</p>
+<script>const C=()=>console.log(getComputedStyle(a).visibility+getComputedStyle(a).backgroundColor);C();let k=0;
+function go(){a.className+='P';b.className+='P';if(++k==1)C();if(k<2)setTimeout(go,30);else setTimeout(()=>{C();b.style.color='blue';C();console.log("@end")},100)}setTimeout(go,50)</script></body></html>

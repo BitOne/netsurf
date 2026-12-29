@@ -1,0 +1,10 @@
+<!DOCTYPE html><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>
+<div id=v><template id=o><section class=in data-g="">x<template><i class=deep></i></template></section></template></div>
+<div id=w><div><template><p class=in2 id=hid>y</p></template></div></div>
+<script>
+test(() => { assert_equals(v.querySelector(".in"), null); assert_equals(v.querySelector("[data-g]"), null); assert_equals(document.querySelectorAll("section").length, 0); }, "querySelector");
+test(() => { assert_equals(o.childNodes.length, 0); assert_equals(o.content.childNodes.length, 1); assert_equals(o.content.querySelector(".in").localName, "section"); assert_equals(o.content.querySelector(".deep"), null); }, "content");
+test(() => { assert_equals(document.getElementById("hid"), null); assert_equals(document.getElementsByClassName("in").length, 0); assert_equals(v.textContent, ""); }, "other searches");
+test(() => { const d = document.createElement("div"); d.innerHTML = "<template><b class=q>1</b></template>"; document.body.append(d); assert_equals(document.querySelector(".q"), null); assert_equals(d.firstChild.content.firstChild.className, "q"); }, "innerHTML");
+test(() => { const c = v.cloneNode(true); assert_equals(c.querySelector(".in"), null); assert_not_equals(c.firstChild.content.querySelector(".in"), null); assert_equals(v.innerHTML.includes("section"), true); }, "clone");
+</script>

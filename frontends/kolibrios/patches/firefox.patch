@@ -1,0 +1,171 @@
+--- a/build/moz.configure/flags.configure
++++ b/build/moz.configure/flags.configure
+@@ -345,9 +345,9 @@
+ check_and_add_linker_optimize_flag("-Wl,-dead_strip", when=target_is_darwin & ~dtrace)
+ 
+ check_and_add_asm_flag(
+-    "-fPIC", when=building_with_gnu_compatible_cc & ~target_is_windows
++    "-fno-pic", when=building_with_gnu_compatible_cc & ~target_is_windows
+ )
+-check_and_add_flag("-fPIC", when=building_with_gnu_compatible_cc & ~target_is_windows)
++check_and_add_flag("-fno-pic", when=building_with_gnu_compatible_cc & ~target_is_windows)
+ set_define("PIC", True, when=target_is_netbsd)
+ 
+ # DSO flags manipulations
+--- a/python/mozbuild/mozbuild/frontend/reader.py
++++ b/python/mozbuild/mozbuild/frontend/reader.py
+@@ -470,7 +470,7 @@
+             return c(
+                 ast.Subscript(
+                     value=c(ast.Name(id=self._global_name, ctx=ast.Load())),
+-                    slice=c(ast.Index(value=c(ast.Str(s=node.id)))),
++                    slice=c(ast.Constant(value=node.id)),
+                     ctx=node.ctx,
+                 )
+             )
+@@ -1038,9 +1038,9 @@
+                     key = target.slice.value
+                 else:
+                     # Others
+-                    assert isinstance(target.slice, ast.Index)
+-                    assert isinstance(target.slice.value, ast.Str)
+-                    key = target.slice.value.s
++                    
++                    assert isinstance(target.slice, ast.Constant)
++                    key = target.slice.value
+             elif isinstance(target, ast.Attribute):
+                 assert isinstance(target.attr, str)
+                 key = target.attr
+@@ -1051,11 +1051,11 @@
+             value = node.value
+             if isinstance(value, ast.List):
+                 for v in value.elts:
+-                    assert isinstance(v, ast.Str)
+-                    yield v.s
++                    assert isinstance(v, ast.Constant)
++                    yield v.value
+             else:
+-                assert isinstance(value, ast.Str)
+-                yield value.s
++                assert isinstance(value, ast.Constant)
++                yield value.value
+ 
+         assignments = []
+ 
+--- a/python/mozbuild/mozbuild/vendor/rewrite_mozbuild.py
++++ b/python/mozbuild/mozbuild/vendor/rewrite_mozbuild.py
+@@ -327,7 +327,7 @@
+     """
+     if isinstance(node.value, ast.List) and "elts" in node.value._fields:
+         for f in node.value.elts:
+-            if not isinstance(f, ast.Constant) and not isinstance(f, ast.Str):
++            if not isinstance(f, ast.Constant) and not isinstance(f, ast.Constant):
+                 log(
+                     "Found non-constant source file name in list: ",
+                     ast_get_source_segment(code, f),
+--- a/js/src/build/moz.build
++++ b/js/src/build/moz.build
+@@ -109,13 +109,3 @@
+ 
+ # Run SpiderMonkey style checker after linking the static library. This avoids
+ # running the script for no-op builds.
+-GeneratedFile(
+-    "spidermonkey_checks",
+-    script="/config/run_spidermonkey_checks.py",
+-    inputs=[
+-        "!%sjs_static.%s" % (CONFIG["LIB_PREFIX"], CONFIG["LIB_SUFFIX"]),
+-        "/config/check_spidermonkey_style.py",
+-        "/config/check_macroassembler_style.py",
+-        "/config/check_js_opcode.py",
+-    ],
+-)
+--- a/js/src/vm/SymbolType.cpp
++++ b/js/src/vm/SymbolType.cpp
+@@ -6,13 +6,20 @@
+ 
+ #include "vm/SymbolType.h"
+ 
++#include "mozilla/Sprintf.h"
++
++#include <string.h>
++
+ #include "gc/HashUtil.h"
+ #include "js/Printer.h"  // js::GenericPrinter, js::Fprinter
+ #include "util/StringBuilder.h"
+ #include "vm/JSContext.h"
+ #include "vm/JSONPrinter.h"  // js::JSONPrinter
++#include "vm/JSScript.h"
+ #include "vm/Realm.h"
+ 
++#include "vm/JSContext-inl.h"
++#include "vm/JSScript-inl.h"
+ #include "vm/Realm-inl.h"
+ 
+ using JS::Symbol;
+@@ -25,6 +32,29 @@
+   return cx->newCell<Symbol>(code, hash, description);
+ }
+ 
++/**
++ * The key of a private name of the prelude, null for other scripts. The
++ * prelude runs in each frame. Its private names are the same in all frames, so
++ * that a method of one frame works on an object of another one.
++ */
++static JSAtom* PreludeKey(JSContext* cx, HandleString name) {
++  jsbytecode* pc = nullptr;
++  Rooted<JSScript*> script(cx, cx->currentScript(&pc));
++  if (!script || !script->filename() ||
++      strcmp(script->filename(), "prelude.js") != 0) {
++    return nullptr;
++  }
++  JSStringBuilder key(cx);
++  char place[40];
++  SprintfLiteral(place, "@prelude:%u:%u", script->sourceStart(),
++                 unsigned(script->pcToOffset(pc)));
++  if (!key.append(name) || !key.append(place, strlen(place))) {
++    cx->clearPendingException();
++    return nullptr;
++  }
++  return key.finishAtom();
++}
++
+ Symbol* Symbol::new_(JSContext* cx, JS::SymbolCode code,
+                      HandleString description) {
+   Rooted<JSAtom*> atom(cx);
+@@ -35,6 +65,26 @@
+     }
+   }
+ 
++  if (code == JS::SymbolCode::PrivateNameSymbol && atom) {
++    Rooted<JSString*> name(cx, atom);
++    Rooted<JSAtom*> key(cx, PreludeKey(cx, name));
++    if (key) {
++      SymbolRegistry& registry = cx->symbolRegistry();
++      DependentAddPtr<SymbolRegistry> p(cx, registry, key);
++      if (!p) {
++        Rooted<Symbol*> added(
++            cx, newInternal(cx, code, cx->runtime()->randomHashCode(), key));
++        if (!added || !p.add(cx, registry, key, added)) {
++          return nullptr;
++        }
++        cx->markAtom(added);
++        return added;
++      }
++      cx->markAtom(*p);
++      return *p;
++    }
++  }
++
+   Symbol* sym = newInternal(cx, code, cx->runtime()->randomHashCode(), atom);
+   if (sym) {
+     cx->markAtom(sym);
+@@ -55,6 +105,9 @@
+ 
+   SymbolRegistry& registry = cx->symbolRegistry();
+   DependentAddPtr<SymbolRegistry> p(cx, registry, atom);
++  if (p && (*p)->code() == JS::SymbolCode::PrivateNameSymbol) {
++    return new_(cx, JS::SymbolCode::UniqueSymbol, description);
++  }
+   if (p) {
+     cx->markAtom(*p);
+     return *p;

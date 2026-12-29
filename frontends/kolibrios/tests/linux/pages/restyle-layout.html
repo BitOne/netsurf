@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<title>Changes of styles reach the layout, also deep in parts that did not change</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+.leaf { height: 10px; }
+.on .leaf { height: 20px; }
+[data-x="1"] .leaf { height: 30px; }
+</style>
+<div id="top"></div>
+<script>
+const host = document.getElementById("top");
+for (let i = 0; i < 20; i++)
+	host.insertAdjacentHTML("beforeend",
+		"<section><div><p style='margin:0'><b style='display:block'" +
+		" class=leaf></b></p></div><i>a</i></section>");
+const leaf = host.children[7].querySelector(".leaf");
+const extra = document.createElement("style");
+extra.textContent = ".leaf { height: 40px !important }";
+document.head.append(extra);
+extra.sheet.disabled = true;
+
+/** Wait until the browser has nothing left to do. */
+const rest = () => new Promise(r => setTimeout(
+	() => requestAnimationFrame(() => setTimeout(r, 30)), 120));
+
+/** Change something at rest and look at the layout at once. */
+function change(name, f, height) {
+	promise_test(async () => {
+		await rest();
+		f();
+		assert_equals(leaf.offsetHeight, height, "layout");
+		assert_equals(getComputedStyle(leaf).height, height + "px",
+			"style");
+		await rest();
+		assert_equals(leaf.offsetHeight, height, "later");
+	}, name);
+}
+change("class", () => host.className = "on", 20);
+change("no class", () => host.className = "", 10);
+change("attribute", () => host.dataset.x = "1", 30);
+change("no attribute", () => delete host.dataset.x, 10);
+change("sheet on", () => extra.sheet.disabled = false, 40);
+change("sheet off", () => extra.sheet.disabled = true, 10);
+change("sheet on again", () => extra.sheet.disabled = false, 40);
+change("while hidden", () => { host.style.display = "none";
+	host.offsetHeight; extra.sheet.disabled = true; host.offsetHeight;
+	host.style.display = ""; }, 10);
+change("sheet removed", () => { extra.sheet.disabled = false;
+	host.offsetHeight; extra.remove(); }, 10);
+</script>

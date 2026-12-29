@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><head><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>
+<script>const seen=[];document.addEventListener("load",e=>{if(e.target.localName==="link")seen.push(e.target.id+":"+e.target.rel)},true)</script>
+<link id=l1 rel=preload as=style href="pl.css?1" onload="this.rel='stylesheet'">
+<link id=l2 rel=preload as=script href="pl.css?2">
+<link id=l3 rel=preload href="pl.css?3" as=style>
+</head><body><div id=pl></div><script>
+const wait=(f,n=60)=>new Promise((ok,no)=>{const t=()=>f()?ok():n--?setTimeout(t,20):no(Error("no: "+seen));t()});
+promise_test(()=>wait(()=>seen.includes("l2:preload")),"script");
+promise_test(()=>wait(()=>seen.includes("l1:stylesheet")&&pl.offsetHeight===33),"becomes a style sheet");
+promise_test(async()=>{l1.remove();l3.addEventListener("load",()=>{},{once:true});assert_true(seen.includes("l3:preload"));l3.rel="stylesheet";await wait(()=>seen.includes("l3:stylesheet"));assert_true(l3.sheet!==null);assert_equals(pl.offsetHeight,33)},"changed later");
+promise_test(async()=>{const l=document.createElement("link");l.id="l4";l.rel="preload";l.as="image";l.href="pl.css?4";document.head.append(l);await wait(()=>seen.includes("l4:preload"))},"added by a script");
+</script>

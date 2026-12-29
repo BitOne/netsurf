@@ -1,0 +1,26 @@
+<!DOCTYPE html><title>Video</title><style>body{margin:10px;font:14px sans-serif}video{width:640px;height:360px;background:#000}pre{white-space:pre-wrap}</style>
+<video id=v></video><pre id=log></pre>
+<script>
+const v = document.getElementById("v"), q = new URLSearchParams(location.search), log = document.getElementById("log");
+const start = performance.now(); const out = [];
+const say = t => { out.push(((performance.now() - start) / 1000).toFixed(2) + " " + t); log.textContent = out.join("  |  "); console.log("ZV " + out.at(-1)); };
+for (const t of "loadstart loadedmetadata loadeddata canplay canplaythrough play playing waiting pause ended seeking seeked error durationchange resize".split(" "))
+	v.addEventListener(t, () => say(t + " @" + v.currentTime.toFixed(2)));
+const get = async f => (await fetch(f)).arrayBuffer();
+async function mse() {
+	const m = new MediaSource(); v.src = URL.createObjectURL(m);
+	await new Promise(r => m.addEventListener("sourceopen", r, { once: true }));
+	const a = m.addSourceBuffer('video/mp4; codecs="avc1.4d401e"'), b = m.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+	const put = async (s, f) => { const d = await get(f); for (let i = 0; i < d.byteLength; i += 100000) { s.appendBuffer(d.slice(i, i + 100000)); await new Promise(r => s.addEventListener("updateend", r, { once: true })); } };
+	await Promise.all([put(a, "video.mp4"), put(b, "sound.mp4")]); m.endOfStream();
+}
+(async () => {
+	if (q.has("mse")) mse(); else v.src = "plain.mp4";
+	await v.play(); say("play() ok " + v.videoWidth + "x" + v.videoHeight);
+	setTimeout(() => say("time " + v.currentTime.toFixed(2)), 3000);
+	setTimeout(() => { v.currentTime = 12.5; }, 4000);
+	setTimeout(() => { const k = v.getVideoPlaybackQuality(); say("time " + v.currentTime.toFixed(2) + " frames " + k.totalVideoFrames + " dropped " + k.droppedVideoFrames + " buffered " + [...Array(v.buffered.length).keys()].map(i => v.buffered.start(i).toFixed(2) + "-" + v.buffered.end(i).toFixed(2))); }, 7000);
+	setTimeout(() => { v.pause(); say("paused"); }, 7200);
+	setTimeout(() => { say("still " + v.currentTime.toFixed(2)); v.currentTime = 18; v.play(); }, 8200);
+})().catch(e => say("FAILED " + e));
+</script>

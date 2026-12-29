@@ -1,0 +1,14 @@
+<!doctype html><html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script><body><script>
+test(() => {
+ assert_equals(document.dir, ""); document.dir = "rtl"; assert_equals(document.documentElement.dir, "rtl"); document.dir = "";
+ assert_equals(window.zork, undefined); assert_equals(document.zork, undefined);
+ assert_equals(document.querySelector("dialog"), null); assert_equals(document.querySelectorAll("p dialog, meter").length, 0);
+ const f = document.createElement("form"); f.name = "zork"; document.body.append(f);
+ assert_equals(window.zork, f); assert_equals(document.zork, f);
+ f.name = "zork2"; assert_equals(window.zork, undefined); assert_equals(window.zork2, f);
+ const m = document.createElement("METER"); f.append(m); assert_equals(document.querySelector("Meter"), m);
+ f.innerHTML = "<dialog><img name=pic></dialog>"; assert_equals(document.querySelectorAll("p dialog, dialog").length, 1);
+ assert_equals(window.pic.localName, "img"); assert_equals(document.getElementsByTagName("DIALOG").length, 1);
+ f.id = "own"; assert_equals(window.own, f); assert_equals(document.getElementById("own"), f);
+}, "names");
+</script>

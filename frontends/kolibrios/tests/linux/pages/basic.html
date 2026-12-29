@@ -1,0 +1,44 @@
+<!DOCTYPE html><html><head><title>Basic</title><style id=s>#a{color:#00ff00;width:50px;margin:3px} .big{font-size:20px}</style></head>
+<body><div id=a class="x y">hello <b>world</b></div><ul><li>1<li>2<li>3</ul><form name=f><input name=q value=v><input type=checkbox name=c><select name=s><option>a<option selected>b</select></form><iframe id=fr></iframe><pre id=out></pre>
+<script>
+var ok=0,bad=[];
+function t(name,f){try{var r=f();if(r===true)ok++;else bad.push(name+": "+r)}catch(e){bad.push(name+": "+e)}}
+function eq(a,b){return a===b||("got "+JSON.stringify(a)+" want "+JSON.stringify(b))}
+var a=document.getElementById("a");
+t("tag",()=>eq(a.tagName+a.localName,"DIVdiv"));
+t("inst",()=>a instanceof HTMLDivElement&&a instanceof Node&&document instanceof Document);
+t("text",()=>eq(a.textContent,"hello world"));
+t("html",()=>eq(a.outerHTML,'<div id="a" class="x y">hello <b>world</b></div>'));
+t("inner",()=>{var d=document.createElement("div");d.innerHTML="<p>a<p>b<br>";return eq(d.innerHTML,"<p>a</p><p>b<br></p>")});
+t("table",()=>{var d=document.createElement("tr");d.innerHTML="<td>1<td>2";return eq(d.innerHTML,"<td>1</td><td>2</td>")});
+t("qsa",()=>eq(document.querySelectorAll("ul > li:nth-child(odd)").length,2));
+t("closest",()=>a.firstElementChild.closest("body>.x")===a);
+t("live",()=>{var u=document.querySelector("ul"),l=u.getElementsByTagName("li"),n=l.length;u.appendChild(document.createElement("li"));return eq(n+","+l.length+","+l[3].tagName,"3,4,LI")});
+t("cls",()=>{a.classList.add("z");a.classList.remove("x");return eq(a.className,"y z")});
+t("style",()=>{a.style.marginLeft="5px";return eq(a.getAttribute("style"),"margin-left: 5px;")});
+t("comp",()=>{var c=getComputedStyle(a);return eq([c.color,c.width,c.marginLeft,c.display].join(),"rgb(0, 255, 0),50px,5px,block")});
+t("rect",()=>{var r=a.getBoundingClientRect();return eq(r.width+","+(r.height>10),"50,true")});
+t("sheet",()=>{document.styleSheets[0].insertRule("#a{width:70px}",1);return eq(a.offsetWidth,70)});
+t("event",()=>{var l=[];document.body.addEventListener("foo",e=>l.push("cap"+e.eventPhase),true);a.addEventListener("foo",e=>{l.push("t"+e.eventPhase);e.preventDefault()});document.addEventListener("foo",()=>l.push("bub"));var r=a.dispatchEvent(new Event("foo",{bubbles:true,cancelable:true}));return eq(l.join()+r,"cap1,t2,bubfalse")});
+t("form",()=>eq(document.forms.f.q.value+document.forms[0].elements.length+document.f.s.value,"v3b"));
+t("check",()=>{var c=document.forms.f.c;c.click();return eq(c.checked,true)});
+t("json",()=>eq(JSON.stringify(a.getBoundingClientRect().toJSON().width),"70"));
+t("url",()=>eq(new URL("../x?a=1#h","http://a.b/c/d/e").href,"http://a.b/c/x?a=1#h"));
+t("range",()=>{var r=document.createRange();r.selectNodeContents(a);return eq(r.toString(),"hello world")});
+t("walk",()=>{var w=document.createTreeWalker(a,4),s="";while(w.nextNode())s+=w.currentNode.data+"|";return eq(s,"hello |world|")});
+t("dom ex",()=>{try{a.appendChild(document.body)}catch(e){return eq(e.name+e.code,"HierarchyRequestError3")}return "none"});
+
+t("write",()=>{document.write("<i id=w>w</i>");return document.getElementById("w")!==null});
+t("current",()=>eq(document.currentScript.tagName,"SCRIPT"));
+t("global",()=>window.fr===document.getElementById("fr")||String(window.fr));
+t("custom",()=>{var n=0;class X extends HTMLElement{connectedCallback(){n++}};customElements.define("x-y",X);var e=document.createElement("x-y");document.body.appendChild(e);return eq(n+String(e instanceof X),"1true")});
+t("xml",()=>{var d=new DOMParser().parseFromString("<a xmlns='u'><b/></a>","text/xml");return eq(d.documentElement.tagName+d.documentElement.namespaceURI+new XMLSerializer().serializeToString(d),'au<a xmlns="u"><b/></a>')});
+var async=[];
+new MutationObserver(l=>async.push("mo"+l.length)).observe(a,{attributes:true});a.id="a";
+Promise.resolve().then(()=>async.push("p"));
+setTimeout(()=>async.push("t"),10);requestAnimationFrame(()=>async.push("raf"));
+fetch("basic.html").then(r=>r.text()).then(s=>async.push("f"+(s.length>1000)));
+document.addEventListener("DOMContentLoaded",()=>async.push("dcl"));
+var x=new XMLHttpRequest();x.open("GET","basic.html",false);x.send();async.push("x"+x.status);
+onload=()=>{async.push("load");setTimeout(()=>{t("frame",()=>{var d=document.getElementById("fr").contentDocument;return d!==null&&d.nodeType===9});t('docname',()=>document.f===document.forms[0]);t('ctx',()=>eq(a.offsetWidth,70));document.getElementById("out").textContent=async.join()+"\nok "+ok+"\n"+bad.join("\n");console.log("RESULT "+document.getElementById("out").textContent+"\n@end")},700)};
+</script></body></html>

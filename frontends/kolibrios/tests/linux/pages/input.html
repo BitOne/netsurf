@@ -1,0 +1,16 @@
+<!DOCTYPE html><title>Input</title><style>body{margin:0;font:16px sans-serif}div,input,button,select,a{position:absolute}
+#h{left:300px;top:10px;width:100px;height:40px;background:#ccc}#h:hover{background:#0c0;width:200px}
+input:focus{background:#ff8}#log{left:10px;top:200px;white-space:pre}</style>
+<form id=f style="margin:0"><input id=i name=q style="left:10px;top:10px;width:200px;height:24px">
+<input id=c type=checkbox style="left:10px;top:60px;width:20px;height:20px">
+<button id=b style="left:60px;top:60px;width:80px;height:30px">Send</button></form>
+<div id=h>hover</div><a id=a href="#x" style="left:200px;top:60px">link</a>
+<select id=s style="left:300px;top:100px;width:100px"><option>one<option>two</select>
+<div id=log></div><script>
+const seen=[];
+for (const t of "pointerdown mousedown mouseup click dblclick keydown keypress keyup input change focus blur submit mouseenter mouseleave".split(" "))
+ document.addEventListener(t,e=>{ if(t.startsWith("mousee")&&e.target.id!=="h"||t==="mouseleave"&&e.target.id!=="h")return;
+  if(t==="submit"){e.preventDefault()}
+  const v=t+":"+(e.target.id||e.target.localName||"doc")+(e.key?"="+e.key:"")+(t==="input"||t==="change"?"="+(e.target.type==="checkbox"?e.target.checked:e.target.value):"")+(t==="click"?"@"+e.clientX+","+e.clientY:"");
+  seen.push(v);console.log(v);document.getElementById("log").textContent=seen.slice(-20).join("\n")},true);
+</script>

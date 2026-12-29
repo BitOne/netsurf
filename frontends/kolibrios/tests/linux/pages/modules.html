@@ -1,0 +1,15 @@
+<!DOCTYPE html><title>Module scripts</title><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<script type="importmap">{"imports": {"one": "./mod/a.js", "dir/": "./mod/", "no": null}, "scopes": {"./mod/": {"one": "./mod/b.js"}}}</script>
+<div id=log></div>
+<script>
+const wait = ms => new Promise(r => step_timeout(r, ms));
+/** Add a module script to the page. */
+function add(src, text) { const s = document.createElement("script"); s.type = "module"; if (src) s.src = src; else s.textContent = text; return new Promise((r, no) => { s.onload = () => r(s); s.onerror = no; document.body.append(s); }); }
+promise_test(async () => { await add("mod/a.js"); assert_equals(window.order, "a"); }, "added by a script, with src");
+promise_test(async () => { await add(null, "window.inline = import.meta.url"); assert_true(!!window.inline); }, "added by a script, with text");
+promise_test(async () => { await new Promise(r => onload = r); await add("mod/a.js?late"); assert_equals(window.order, "aa"); }, "added after load");
+promise_test(async () => { let bad = false; await add("mod/none.js").catch(() => bad = true); assert_true(bad); }, "error event");
+promise_test(async () => { assert_equals((await import("one")).default, "a"); assert_equals((await import("dir/b.js")).default, "b"); }, "import map");
+promise_test(async t => { await promise_rejects_js(t, TypeError, import("no")); await promise_rejects_js(t, TypeError, import("unknown")); }, "blocked and unknown names");
+test(() => { for (const t of ["classic", "module", "importmap"]) assert_true(HTMLScriptElement.supports(t)); assert_false(HTMLScriptElement.supports("x")); }, "supports");
+</script>

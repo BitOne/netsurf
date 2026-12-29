@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run a command in the container that builds and tests NetSurf on Linux.
+N=$(cd "$(dirname "$0")" && pwd)
+P=$(cd "$N/../.." && pwd)
+exec docker run ${CPUS:+--cpuset-cpus $CPUS} --rm -i --init -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$P:$P" -w "$N" kos-netsurf "$@"

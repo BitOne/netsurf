@@ -1,0 +1,6 @@
+<!DOCTYPE html><style>.a{display:-webkit-box;width:400px}.a>*{height:20px;background:#ccc}.f{-webkit-box-flex:1}
+.v{display:-webkit-box;-webkit-box-orient:vertical;width:100px}.p{-webkit-box-pack:justify}.c{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100px;font:16px/20px sans-serif}</style>
+<div class=a><i class=f id=x>a</i><b id=y style="width:50px">b</b></div><div class=v><i>a</i><b id=z>b</b></div><div class="a p"><i>a</i><b id=w style="width:50px">b</b></div>
+<div class=c id=c>one two three four five six seven eight nine ten eleven twelve</div>
+<script>const r=e=>{const b=e.getBoundingClientRect(),p=e.parentNode.getBoundingClientRect();return [b.x-p.x,b.y-p.y,b.width,b.height]};
+console.log("ZZ x "+r(x)+" (0,0,350,20) y "+r(y)+" (350,0,50,20)"); console.log("ZZ z below: "+(r(z)[1]>10)+" w "+r(w)[0]+" (350) clamp "+r(c)[3]+" (40)")</script>

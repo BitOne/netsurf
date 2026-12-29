@@ -1,0 +1,23 @@
+<!doctype html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script><body><div id=h></div><script>
+const g = i => document.getElementById(i), h = g("h");
+test(() => {
+ for (let i = 0; i < 2; i++) {
+  assert_equals(g("a"), null);
+  const d = document.createElement("div"), s = document.createElement("span");
+  s.id = "a"; assert_equals(g("a"), null);
+  d.append(document.createElement("i"), s, "x"); assert_equals(g("a"), null);
+  h.append(d); assert_equals(g("a"), s);
+  const f = document.createElement("b"); f.setAttribute("id", "a"); h.prepend(f); assert_equals(g("a"), f);
+  f.id = "b"; assert_equals(g("a"), s); assert_equals(g("b"), f);
+  f.getAttributeNode("id").value = "a"; assert_equals(g("a"), f); assert_equals(g("b"), null);
+  f.removeAttribute("id"); assert_equals(g("a"), s);
+  h.replaceChild(f, d); assert_equals(g("a"), null);
+  h.append(d); assert_equals(g("a"), s);
+  const c = d.cloneNode(true); h.prepend(c); assert_equals(g("a"), c.children[1]);
+  h.innerHTML = "<p><q id=a></q></p>"; assert_equals(g("a").localName, "q");
+  h.textContent = ""; assert_equals(g("a"), null);
+  const x = document.createDocumentFragment(); x.append(d, c); h.append(x); assert_equals(g("a"), s);
+  h.innerHTML = "";
+ }
+}, "ids");
+</script>

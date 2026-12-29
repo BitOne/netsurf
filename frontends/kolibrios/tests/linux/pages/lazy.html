@@ -1,0 +1,13 @@
+<!DOCTYPE html><title>lazy</title><body style="margin:0">
+<img src="0.png" loading="lazy" width=60 height=40><img src="1.png" loading="lazy">
+<div style="height:3000px"></div><img id=far src="2.png" loading="lazy" width=60 height=40>
+<div style="height:3000px"></div><img id=end src="3.png" loading="lazy" width=60 height=40>
+<div style="display:none"><img src="4.png" loading="lazy"></div><img id=eager src="5.png">
+<script>
+const say = t => fetch("/signal/" + t);
+for (const i of document.images) i.onload = () => say("got-" + i.src.slice(-5));
+onload = () => { say("load-complete-" + far.complete + "-" + eager.complete);
+ setTimeout(() => scrollTo(0, 2500), 500);
+ setTimeout(() => { say("scrolled-complete-" + far.complete + "-" + end.complete); end.loading = "eager"; }, 1200);
+ setTimeout(() => say("end-complete-" + end.complete), 1800); };
+</script>

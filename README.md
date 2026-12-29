@@ -1,3 +1,7 @@
+> This is a fork of NetSurf with SpiderMonkey as its JavaScript engine and a port
+> to KolibriOS. See [frontends/kolibrios](frontends/kolibrios/README.md). It is
+> not a version of the NetSurf project: please do not report its problems there.
+
 NetSurf
 =======
 

@@ -1,0 +1,12 @@
+<!DOCTYPE html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script><style>.w{width:320px}.f{display:flex;flex-direction:column}.t{padding-top:56.25%}.r{position:relative}.i{position:absolute;inset:0}.k{padding-bottom:8px}.m{height:80px}</style><div class=w id=b1><div class=f><div class=k><div class=t></div></div><div class=m></div></div></div>
+<div class=w id=b2><div class=f><div class=k><div class=t style="overflow:hidden"></div></div><div class=m></div></div></div>
+<div class=w id=b3><div class=f><div class=k><div class="t r"><div class=i></div></div></div><div class=m></div></div></div>
+<div class=w id=b4><div class=f><div class=k><div class="t r">x</div></div><div class=m></div></div></div>
+<div class=w id=b5><div class=f><div class="k f"><div class=t></div></div><div class=m></div></div></div>
+<div class=w id=b6><div><div class=k><div class="t r" style="overflow:hidden"><div class=i></div></div></div><div class=m></div></div></div>
+<div class=w id=b7><div class=f><div class=k><div class="t r" style="overflow:hidden"><div class=i></div></div></div></div></div>
+<div class=w id=b8><div class=f><div class=k><div class=t style="padding-top:180px"></div></div><div class=m></div></div></div>
+<div class=w id=b9><div class=f><div class=k><div class="t r" style="overflow:hidden"><div class=i></div></div></div><div class=m></div></div></div>
+<div class=w id=c1><div class=f><div class=k><div class="t" style="display:block"></div></div><div class=m></div></div></div>
+<div class=w id=c2><div class=f><div class=k style="padding:0"><div class="t r"></div></div><div class=m></div></div></div>
+<script>test(()=>assert_equals(b1.offsetHeight,268),"b1");test(()=>assert_equals(b2.offsetHeight,268),"b2");test(()=>assert_equals(b3.offsetHeight,268),"b3");test(()=>assert_equals(b4.offsetHeight,286),"b4");test(()=>assert_equals(b5.offsetHeight,268),"b5");test(()=>assert_equals(b6.offsetHeight,268),"b6");test(()=>assert_equals(b7.offsetHeight,188),"b7");test(()=>assert_equals(b8.offsetHeight,268),"b8");test(()=>assert_equals(b9.offsetHeight,268),"b9");test(()=>assert_equals(c1.offsetHeight,268),"c1");test(()=>assert_equals(c2.offsetHeight,260),"c2");</script>

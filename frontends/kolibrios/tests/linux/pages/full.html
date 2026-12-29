@@ -1,0 +1,6 @@
+<!DOCTYPE html><title>full</title><body style="margin:0;font:16px sans-serif">
+<div id=o style="position:fixed;top:0;left:0;right:0;background:#fd8;padding:6px"></div>
+<div id=l style="padding-top:40px"></div><div style="position:fixed;bottom:0;right:0;background:#8df;padding:6px">bottom right</div>
+<input id=t value="page field" style="position:absolute;top:60px;left:400px">
+<script>let n=0;const s=()=>o.textContent=`${innerWidth} x ${innerHeight}, screen ${screen.width} x ${screen.height}, resize events ${n}`;
+onresize=()=>{n++;s()};s();l.innerHTML=Array.from({length:200},(_,i)=>`<p>Line ${i+1}</p>`).join("")</script>

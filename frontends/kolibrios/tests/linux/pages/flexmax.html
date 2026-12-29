@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<title>Rows of flex items follow the limits of the height</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+.f { display: flex; width: 200px; margin-bottom: 5px; }
+.f > div { flex: 1; position: relative; }
+i { position: absolute; inset: 0; }
+</style>
+<div class="f" style="height: 100px; max-height: 60px" data-h="60"><div><i></i></div></div>
+<div class="f" style="height: 40px; min-height: 80px" data-h="80"><div><i></i></div></div>
+<div class="f" style="height: 100px; max-height: 60px; box-sizing: border-box; padding: 5px" data-h="50"><div><i></i></div></div>
+<div class="f" style="max-height: 60px" data-h="60"><div><i></i><p style="height: 90px; margin: 0"></p></div></div>
+<div class="f" style="min-height: 80px" data-h="80"><div><i></i></div></div>
+<div class="f" style="height: 100px; max-height: 60px; flex-wrap: wrap" data-h="60"><div><i></i></div></div>
+<div class="f" style="height: 100px; max-height: 60px; flex-direction: column" data-h="60"><div><i></i></div></div>
+<div style="height: 200px"><div class="f" style="height: 100%; max-height: 50%" data-h="100"><div><i></i></div></div></div>
+<div class="f" style="height: 100px; max-height: 60px" data-h="60"><div><div style="height: 100%"><i></i></div></div></div>
+<script>
+document.querySelectorAll(".f").forEach((f, n) => test(() => {
+	assert_equals(f.firstElementChild.getBoundingClientRect().height, +f.dataset.h, "item");
+	assert_equals(f.querySelector("i").getBoundingClientRect().height, +f.dataset.h, "inside");
+}, "case " + (n + 1)));
+</script>

@@ -1,0 +1,16 @@
+<!doctype html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<style>@import "/fonts/ahem.css";</style><style id=initial>.t{height:1em !important}</style>
+<style>html,body{margin:0;padding:0}html{font:10px/1 Ahem;max-height:600px;columns:3}.w{break-inside:avoid;border:solid 2px gray;position:relative}.t{height:5em;margin:.5em 1em}.f{float:right;height:2em}.i{margin-top:1em}</style>
+<div class=w><div class=t id=a style="align-content:center"><div class=f>x</div><div class=i>y</div></div></div>
+<div class=w><div class=t id=b style="align-content:end"><div class=i>y</div></div></div>
+<div class=w><div class=t id=c style="align-content:center">text<div class=i>y</div></div></div>
+<script>
+const at = () => [a, b, c].map(e => e.offsetHeight + "=" + [...e.children].map(x => x.offsetTop + ":" + x.offsetLeft)).join(" ");
+for (const wait of [0, 1]) promise_test(async () => { document.getElementById("initial").disabled = false; if (wait) { await new Promise(r => setTimeout(r, 300)); await new Promise(requestAnimationFrame); }
+  const zero = at();
+  document.getElementById("initial").disabled = true;
+  const one = at();
+  document.body.style.display = "none"; document.body.offsetHeight; document.body.style.display = "";
+  assert_equals(one, at(), "before: " + zero);
+}, "disabled sheet " + wait);
+</script>

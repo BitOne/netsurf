@@ -1,0 +1,24 @@
+<!DOCTYPE html><meta charset=utf-8><title>fuzz paint</title>
+<style>
+body{margin:0;background:#fff;font:12px sans-serif}
+div div{border:1px solid #888;padding:3px;margin:2px;background:#eef}
+.a{position:relative;left:6px;z-index:1;background:#fcc}.b{float:left;width:60px;background:#cfc}.c{position:absolute;right:4px;background:#ccf;z-index:-1}
+.d{opacity:.6;background:#ff8}.e{box-shadow:4px 4px 6px #000}.f{overflow:hidden;border-radius:12px;height:30px}.g{transform:rotate(4deg);background:#8ff}
+.h{text-shadow:3px 3px 0 red}.i{display:flex}.j{z-index:2;background:linear-gradient(#f0f,#0ff)}.k{contain:paint;width:120px}.l{position:sticky;top:0;background:#fa0}
+.a>.b+.d{opacity:1}.e:last-child{box-shadow:none}
+</style><div id=A></div>
+<script>
+const [s,mode]=location.search.slice(1).split(",");let seed=+s;const R=n=>{seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n};
+const C="abcdefghijkl".split("");
+const mk=d=>{const e=document.createElement("div");if(R(4))e.className=C[R(12)]+(R(3)?"":" "+C[R(12)]);if(R(2))e.append("text "+R(100));if(d<4)for(let i=R(4);i>0;i--)e.append(mk(d+1));return e};
+for(let i=0;i<8;i++)A.append(mk(1));
+const all=()=>[...A.querySelectorAll("*")];
+let n=0;
+function step(){const els=all();if(els.length<10){A.append(mk(1));return}const e=els[R(els.length)],p=e.parentNode;
+ switch(R(9)){case 0:case 1:case 2:e.classList.toggle(C[R(12)]);break;case 3:if(els.length>40)e.remove();break;case 4:p.insertBefore(mk(3),e);break;
+ case 5:p.append(e);break;case 6:e.append("more "+R(50));break;case 7:e.style.width=40+R(200)+"px";break;case 8:e.className=""}
+ if(all().length>120)A.replaceChildren(...[...A.children].slice(0,5))}
+function run(){for(let i=0;i<20&&n<400;i++,n++){step();if(mode=="part")A.offsetHeight}
+ if(n<400)setTimeout(run,5);else{if(mode=="fresh")A.replaceWith(A.cloneNode(true));console.log("RES done",document.querySelectorAll("*").length)}}
+setTimeout(run,200);
+</script>

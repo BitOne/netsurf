@@ -1,0 +1,7 @@
+<body><div id=p></div><script>
+let n=0;function got(v){console.log("got",v);if(++n<4)setTimeout(next,10);else console.log("end")}
+function next(){const p=document.getElementById("p");p.innerHTML="";p.innerHTML="<iframe id=f>";const f=document.getElementById("f");
+console.log("doc",!!f.contentDocument, f.contentDocument&&f.contentDocument.readyState);
+f.contentDocument.open();f.contentDocument.write("<!DOCTYPE html><head><!-- c --></head><body><h3>x</h3><div id=c></div><script>function r(t){document.getElementById('c').innerHTML=t;console.log('in',!!window.parent,parent===window);parent.got(t)}\n<\/script><script>var a=5;<\/script><script>r(a)<\/script></body>");f.contentDocument.close}
+onload=()=>setTimeout(next,100)
+</script>

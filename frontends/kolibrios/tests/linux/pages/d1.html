@@ -1,0 +1,10 @@
+<!DOCTYPE html><body><script>document.write('<map name=""><area href="" shape="rect" coords="2,2,4,4" alt="<\'>"><table><tr><td><p><\/tbody> <\/table><\/map>');</script>
+<script>
+var L=x=>console.log(x);
+var t=document.getElementsByTagName('table')[0];L(JSON.stringify(t.outerHTML));L(t.childNodes.length+" "+t.cloneNode(true).childNodes.length);
+var a=document.getElementsByTagName('area')[0];L(JSON.stringify(a.outerHTML)+JSON.stringify(a.getAttribute("coords")));
+var e=document.createElementNS('http://ns.example.com/','prefix:localname');L([e.tagName,e.nodeName,e.prefix,e.localName,e.namespaceURI].join());
+var i=document.createElement('input');i.type='text';i.value='test';L(i.outerHTML+i.hasAttribute('value')+i.value);
+i.setAttribute("value","x");L(i.value+i.defaultValue);
+L("@end");
+</script>

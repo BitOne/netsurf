@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>Keys while the page is busy</title>
+<style>input,pre{font:20px sans-serif}</style><input id=i size=60><pre id=o></pre>
+<script>
+let n = 0;
+i.addEventListener("keydown", e => { o.textContent += e.key + " "; });
+i.addEventListener("input", () => { n++; const t = performance.now(); while (performance.now() < t + 200); o.style.paddingTop = n + "px"; fetch("busy-keys.html?" + n).then(r => r.text()).then(() => { const t = performance.now(); while (performance.now() < t + 150); }); });
+</script>

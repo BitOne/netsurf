@@ -1,0 +1,20 @@
+[Adblock Plus 2.0]
+! test
+||ads.com^
+@@||ads.com/good/
+@@||ok.org^$document
+||third.com^$third-party
+/banner/*$image
+/track*2.gif
+end.swf|
+/only.js$script,domain=site.com|~sub.site.com
+/pop$popup
+||must.com^$important
+@@||must.com^
+?ad=
+##.gen
+##.two
+site.com##.own
+exc.com#@#.gen
+~not.com##.most
+@@||nogen.com^$generichide

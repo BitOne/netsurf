@@ -1,0 +1,4 @@
+<!DOCTYPE html><html><body><p>x</p><script>
+try{document.body.appendChild(document.documentElement);console.log("no error")}catch(e){console.log(String(e),e.name,e.code,e.HIERARCHY_REQUEST_ERR,e.stack)}
+var r=document.documentElement;document.removeChild(r);console.log(document.childNodes.length);document.appendChild(r);console.log(document.body.innerHTML.length>5);
+console.log("@end")</script></body></html>

@@ -1,0 +1,8 @@
+<!DOCTYPE html><div id=c></div><script>
+let doc = (new DOMParser()).parseFromString('<div><div id="elem2" class="Foo">x</div></div>', 'text/html');
+console.log("RES", doc.documentElement.outerHTML);
+let s = doc.documentElement.firstChild.nextSibling.firstChild;
+let i = document.importNode(s, true); console.log("RES", i.outerHTML, i.id);
+document.querySelector('#c').appendChild(i);
+console.log("RES", document.body.innerHTML, String(document.querySelector('#elem2')), String(document.querySelector('.Foo')),String(document.getElementById('elem2')));
+</script>

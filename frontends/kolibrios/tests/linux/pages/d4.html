@@ -1,0 +1,8 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0//EN"><html><head><style>
+.buckets { font: 0/0 Arial, sans-serif; } .buckets { padding: 0 0 150px 3px; }
+:first-child + * .buckets p { display: inline-block; vertical-align: 2em; border: 2em dotted red; padding: 1.0em 0 1.0em 2em; }
+* + * > * > p { margin: 0; border: 1px solid ! important; }
+#bucket1 { font-size: 20px; margin-left: 0.2em; padding-left: 1.3em; padding-right: 1.3em; margin-right: 0.0001px; background:red}
+#bucket6 { font-size: 40px; margin-left: -10px; padding-left: 104px; padding-right: -10px; background:purple}
+h1{font-weight:bolder}</style></head><body><h1>Bold <i>it</i></h1><div class="buckets"><p id=bucket1></p><p id=bucket6></p></div><b>b</b> <span style="font-family:Arial;font-weight:bold">arial bold</span> <span style="font:bold 20px Arial, sans-serif">arial2 bold</span>
+<script>for(const s of ['h1','#bucket1','#bucket6','b']){const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();console.log(s,c.display,c.fontWeight,c.fontFamily,c.fontSize,c.paddingTop,c.paddingLeft,c.borderTopStyle,c.borderTopWidth,c.lineHeight,c.verticalAlign,r.x,r.y,r.width,r.height)}console.log("@end")</script></body></html>

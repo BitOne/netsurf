@@ -1,0 +1,10 @@
+<!DOCTYPE html><style>body{margin:0}#app{position:absolute;inset:0;background:#fff;height:2000px}
+bd-x{position:fixed;top:0;left:0;width:100%;height:100%;background-color:#000;opacity:0;transition:opacity .2s;pointer-events:none}
+bd-x.opened{opacity:.3;pointer-events:auto}
+#d{position:fixed;z-index:2202;left:200px;top:50px;width:300px;height:300px;background:#fff}#s{overflow:auto;height:100px}#s div{height:500px}#left{position:fixed;left:-184px;top:0;width:120px;height:80px;overflow:hidden}#left p{height:200px;background:red}</style>
+<div id=app>text of the page</div><div id=left><p>drawer</p></div><div id=d>dialog<div id=s><div>scroll</div></div></div>
+<script>
+const e=document.createElement("bd-x");
+setTimeout(()=>{document.body.append(e);e.style.zIndex=2201;e.offsetWidth;e.className="opened";e.setAttribute("opened","")},300);
+let n=0; if(location.hash)setInterval(()=>{ app.firstChild.data="text "+ ++n;},50);
+</script>

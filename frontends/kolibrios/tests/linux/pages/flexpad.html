@@ -1,0 +1,13 @@
+<!DOCTYPE html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<style>.host{display:flex;flex-direction:column;width:320px;position:relative}.a{display:flex;flex-direction:column;padding-bottom:8px;position:relative}
+.t{display:block;position:relative;overflow:hidden;padding-top:56.25%}.i{position:absolute;inset:0}.m{height:80px}.n{flex:none}</style>
+<div class=host id=h1><a class=a><span class=t><div class=i></div></span></a><div class=m></div></div>
+<div class=host id=h2><a class="a n"><span class=t><div class=i></div></span></a><div class=m></div></div>
+<div class=host id=h3><a class=a style="display:block"><span class=t><div class=i></div></span></a><div class=m></div></div>
+<div class=host id=h4><span class=t><div class=i></div></span><div class=m></div></div>
+<div style="display:grid;width:320px;align-items:start"><div class=host id=h5 style="width:auto"><div class=host style="width:auto;flex:none"><a class=a><span class=t><div class=i></div></span></a><div class=m></div></div></div></div>
+<div class=host id=h6><a class=a style="display:grid"><span class=t><div class=i></div></span></a><div class=m></div></div>
+<script>
+for (const [id, h] of Object.entries({h1: 268, h2: 268, h3: 268, h4: 260, h5: 268, h6: 268}))
+	test(() => assert_equals(document.getElementById(id).getBoundingClientRect().height, h), id);
+</script>

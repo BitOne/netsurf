@@ -1,0 +1,5 @@
+<!doctype html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script><script>
+test(() => { assert_equals(typeof HTMLCanvasElement, "function"); }, "window");
+test(() => { const f = document.createElement("iframe"); document.documentElement.append(f); assert_equals(typeof f.contentWindow.HTMLCanvasElement, "function"); }, "frame");
+promise_test(async () => { const w = new Worker(URL.createObjectURL(new Blob(["postMessage(typeof HTMLCanvasElement)"]))); assert_equals(await new Promise(r => w.onmessage = e => r(e.data)), "undefined"); }, "worker");
+</script>

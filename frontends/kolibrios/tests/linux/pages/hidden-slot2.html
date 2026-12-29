@@ -1,0 +1,4 @@
+<!DOCTYPE html><style>b{display:contents}</style><slot hidden id=a>a</slot><div hidden id=c>c</div><b hidden id=d>d</b>
+<script>for (const e of [a,c,d]) console.log("ZZ " + e.localName + " " + getComputedStyle(e).display)</script>
+<my-el hidden id=m>x</my-el><svg hidden id=v width=10 height=10></svg>
+<script>for (const e of [m,v]) console.log("ZZ " + e.localName + " " + getComputedStyle(e).display)</script>

@@ -1,0 +1,14 @@
+<!DOCTYPE html><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>
+<style>body{margin:0}.g{position:fixed;display:grid;grid-template-rows:minmax(0,1fr);align-items:end;top:20px;bottom:40px;left:0;width:100px}.s{align-self:stretch}.m{min-height:0;max-height:100%;overflow-y:auto}.d{position:absolute;inset:auto 0 0 0;height:100%}.c{height:50px}</style>
+<div class="g" id=a><div class=c></div></div>
+<div class="g s" id=b><div class=c></div></div>
+<div class="g s" id=c><div class=m><div class=c></div></div></div>
+<div class="g s" id=d><div class=m><div><div class=c style="position:relative"></div></div></div></div>
+<div class="g s" id=e style="grid-template-rows:1fr"><div class=m></div></div>
+<div class="g s" id=f style="display:block"></div>
+<div class="g s" id=h><div class=m><div><dialog open style="display:block;position:relative;height:100%;inset:0;padding:0;border:0;margin:0"><div style="height:137px"></div></dialog></div></div></div>
+<script>
+for (const e of document.querySelectorAll(".g")) test(() => { const r = e.getBoundingClientRect(); assert_equals(r.top, 20); assert_equals(r.height, innerHeight - 60); }, e.id);
+test(() => { assert_equals(c.firstChild.getBoundingClientRect().bottom, innerHeight - 40); assert_equals(c.firstChild.getBoundingClientRect().height, 50); }, "inside");
+test(() => { assert_equals(h.firstChild.getBoundingClientRect().height, 137); }, "dialog");
+</script>

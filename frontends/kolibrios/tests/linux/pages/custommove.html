@@ -1,0 +1,11 @@
+<!DOCTYPE html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<div id=a></div><div id=b></div>
+<script>
+const log = [];
+customElements.define("x-m", class extends HTMLElement { connectedCallback() { log.push("c" + this.id); } disconnectedCallback() { log.push("d" + this.id); } });
+const take = () => log.splice(0).join(" ");
+test(() => { const e = document.createElement("x-m"); e.id = 1; a.append(e); assert_equals(take(), "c1"); b.append(e); assert_equals(take(), "d1 c1"); e.remove(); assert_equals(take(), "d1"); }, "move one");
+test(() => { const d = document.createElement("div"); d.innerHTML = "<x-m id=1></x-m><x-m id=2></x-m>"; a.append(d); assert_equals(take(), "c1 c2"); b.append(d); assert_equals(take(), "d1 c1 d2 c2"); b.textContent = ""; assert_equals(take(), "d1 d2"); }, "move a tree");
+test(() => { a.innerHTML = "<x-m id=3></x-m>"; assert_equals(take(), "c3"); a.innerHTML = ""; assert_equals(take(), "d3"); }, "innerHTML");
+test(() => { const e = document.createElement("x-m"); e.id = 4; a.append(e); e.remove(); a.append(e); assert_equals(take(), "c4 d4 c4"); a.replaceChildren(); assert_equals(take(), "d4"); }, "remove and add");
+</script>

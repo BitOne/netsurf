@@ -1,0 +1,14 @@
+<!DOCTYPE html><title>Hidden slots</title>
+<x-a><button slot=b>button</button><p slot=d id=p>must be hidden</p></x-a>
+<x-c><p slot=d id=q>must be hidden</p></x-c>
+<script>
+const shown = e => e.getClientRects().length > 0;
+customElements.define("x-a", class extends HTMLElement { constructor() { super(); this.attachShadow({mode: "open"}).innerHTML = "<style>:host{display:contents}</style><slot name=b></slot><slot name=d hidden></slot>"; } });
+customElements.define("x-c", class extends HTMLElement { constructor() { super(); this.attachShadow({mode: "open"}).innerHTML = "<style>:host{display:contents} :host(:not([loaded],:focus-within)) slot[name=d]{display:none}</style><slot name=d></slot>"; } });
+const s = document.querySelector("x-a").shadowRoot.querySelector("[hidden]");
+console.log("ZZ hidden slot: " + getComputedStyle(s).display + ", its content shown: " + shown(p));
+console.log("ZZ host rule: shown " + shown(q));
+document.querySelector("x-c").setAttribute("loaded", ""); console.log("ZZ after loaded: shown " + shown(q));
+s.hidden = false; console.log("ZZ slot shown again: " + shown(p));
+s.hidden = true; console.log("ZZ slot hidden again: shown " + shown(p));
+</script>

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Split the samples of a run: groups.sh NAME PROGRAM
+cd "$(dirname "$0")/.."
+python3 prof/split.py out/$1.prof $2 "gc=js::gc::GCRuntime::collect,js::gc::GCRuntime::gcCycle,js::gc::GCRuntime::incrementalSlice,js::gc::GCRuntime::finalizeAllocKind,js::gc::GCRuntime::sweepAtomsTable,js::gc::GCRuntime::gc,node_finalize" "nursery=js::Nursery::collect,js::gc::GCRuntime::minorGC" parse=dom_hubbub_parser_parse_chunk,host_parse_fragment,hubbub_parser_parse_chunk,hubbub_tokeniser_run.part.0,hubbub_treebuilder_token_handler,hubbub_tokeniser_emit_token,create_element,insert_element set_html=set_html query=query_all,query_one,find_id layout=rebuild,html_flush,fb_redraw wrap=wrap jit=js::jit::Compile,js::jit::IonCompileScriptForBaselineOSR,js::jit::TryAttachStub "script=js::RunScript,script code"

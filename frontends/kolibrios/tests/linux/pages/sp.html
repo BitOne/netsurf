@@ -1,0 +1,5 @@
+<script type=module>
+for (const m of ["params","statistics","metric","translations","tests","benchmark-runner","main"]) {
+ try { const x=await import("/sp3/resources/"+m+".mjs"); console.log(m, Object.keys(x).join()); } catch(e) { console.log(m,"FAIL",String(e),e&&e.stack) }
+}
+</script>

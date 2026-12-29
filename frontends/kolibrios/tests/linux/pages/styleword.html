@@ -1,0 +1,22 @@
+<!DOCTYPE html><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>
+<style>#r > * { width: 9px } .hid { visibility: hidden } .f { float: right; clear: left } .s { overflow: scroll hidden } .c { overflow: clip; box-sizing: border-box } .p { pointer-events: none; position: sticky }</style>
+<div id=r style="position:relative"><b>x</b><p class=f>a</p><p class=s dir=rtl>b</p><p class="c p">c</p><i class=hid style="position:absolute">d</i><span style="position:fixed;overflow-y:auto">e</span><span hidden>f</span>
+<table id=t><tr><td id=td><u id=u>1</u></table><div id=tr style="transform:scale(1)"><u id=v>2</u><u id=w style="position:fixed">3</u></div><div style="filter:blur(1px)" id=fi><u id=y>4</u></div></div><u id=z>5</u>
+<script>
+const names = ["position", "visibility", "float", "clear", "overflow-x", "overflow-y", "box-sizing", "direction", "pointer-events"];
+test(() => {
+	for (const e of document.querySelectorAll("*")) for (const n of names) {
+		const a = getComputedStyle(e), b = getComputedStyle(e);
+		assert_greater_than(b.length, 100);
+		assert_equals(a.getPropertyValue(n), b.getPropertyValue(n), e.localName + "." + e.className + " " + n);
+		assert_not_equals(a.getPropertyValue(n), "");
+	}
+}, "one word is the same as from all values");
+test(() => { const s = getComputedStyle(r); for (let i = 0; i < s.length; i++) assert_equals(typeof s[i], "string", i); assert_equals(s[s.length], undefined); }, "all names have a number");
+test(() => {
+	const want = { u: td, v: tr, w: tr, y: fi, z: document.body, t: r, td: t };
+	for (const n in want) assert_equals(document.getElementById(n).offsetParent, want[n], n);
+	assert_equals(document.body.offsetParent, null);
+	assert_equals(document.querySelector("[hidden]").offsetParent, null);
+}, "offsetParent");
+</script>

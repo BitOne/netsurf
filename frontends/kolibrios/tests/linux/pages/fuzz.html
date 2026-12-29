@@ -1,0 +1,39 @@
+<!DOCTYPE html><meta charset=utf-8><title>fuzz</title>
+<style>
+p,i,b,u{display:block;margin:0;color:#000;padding:0;border:0 solid;text-indent:0;letter-spacing:0;word-spacing:0;font-weight:400;opacity:1}
+.a+.b{color:#010000}.a~.c{padding-left:1px}.a:first-child{border-left-width:1px}.b:last-child{border-right-width:2px}
+:only-child{text-indent:3px}p:first-of-type{border-top-width:4px}p:last-of-type{border-bottom-width:5px}i:only-of-type{letter-spacing:6px}
+p:nth-child(3n+1){word-spacing:7px}i:nth-last-child(2n){padding-top:8px}b:nth-of-type(2n+1){padding-right:9px}u:nth-last-of-type(2){padding-bottom:10px}
+:nth-child(2 of .c){margin-left:11px}:nth-last-child(1 of .a){margin-right:12px}.b .a{margin-top:13px}.c+* .b{margin-bottom:14px}
+:is(.a+.c) i{font-weight:700}.d:has(+.a){opacity:.5}.d:not(:first-child)>.c{color:#000200}[data-x="1"]~u{color:#000003}#z+p{color:#030303}.a+.b+.c{color:#040404}
+p:empty{z-index:3;position:relative}:first-child>:last-child{line-height:20px}
+</style><div id=A></div><div id=B></div>
+<script>
+let seed=+(location.search.slice(1)||1);const R=n=>{seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n};
+const T=["p","i","b","u"],C=["a","b","c","d"];
+const P="color paddingLeft paddingTop paddingRight paddingBottom borderLeftWidth borderRightWidth borderTopWidth borderBottomWidth textIndent letterSpacing wordSpacing marginLeft marginRight marginTop marginBottom fontWeight opacity zIndex lineHeight".split(" ");
+const mk=d=>{const e=document.createElement(T[R(4)]);if(R(3))e.className=C[R(4)]+(R(3)?"":" "+C[R(4)]);if(d<3)for(let i=R(d?4:3);i>0;i--)e.append(R(6)?mk(d+1):"t");return e};
+for(let i=0;i<14;i++)A.append(mk(0));
+const all=r=>[...r.querySelectorAll("*")],st=e=>{const s=getComputedStyle(e);return P.map(p=>s[p]).join("|")};
+let bad=0,n=0,first="";const t0=performance.now();
+function step(){const els=all(A);if(!els.length){A.append(mk(0));return "refill"}const e=els[R(els.length)],p=e.parentNode;
+ switch(R(11)){
+ case 0:e.classList.toggle(C[R(4)]);return "class";
+ case 1:e.remove();return "remove";
+ case 2:p.insertBefore(mk(2),e);return "insert";
+ case 3:p.append(mk(2));return "append";
+ case 4:e.hasAttribute("data-x")?e.removeAttribute("data-x"):e.setAttribute("data-x",R(2));return "data";
+ case 5:{const z=A.querySelector("#z");if(z)z.removeAttribute("id");else e.id="z";return "id"}
+ case 6:p.append(e);return "move";
+ case 7:p.prepend(e);return "movefirst";
+ case 8:e.append("x");return "text";
+ case 9:p.replaceChild(mk(2),e);return "replace";
+ case 10:e.className="";return "noclass"}}
+function run(){while(performance.now()-t0<9000){
+ const w=[];for(let i=1+R(3);i>0;i--)w.push(step());if(all(A).length>220)A.replaceChildren(...[...A.children].slice(0,6));
+ A.offsetHeight;const a=all(A).map(st);B.replaceChildren(...[...A.childNodes].map(x=>x.cloneNode(true)));const b=all(B).map(st);n++;
+ for(let i=0;i<a.length;i++)if(a[i]!==b[i]){bad++;if(!first)first=w+" "+all(A)[i].outerHTML.slice(0,80)+" "+P.filter((_,j)=>a[i].split("|")[j]!==b[i].split("|")[j]);break}
+ B.textContent=""}
+ console.log("RES rounds",n,"bad",bad,first)}
+setTimeout(run,300);
+</script>

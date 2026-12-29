@@ -1,0 +1,6 @@
+<body><div id=p></div><script>
+let n=0;
+function step(){const p=document.getElementById("p");p.innerHTML="";if(n===200){console.log("done");return}
+p.innerHTML="<iframe id=f>";const d=document.getElementById("f").contentDocument;d.open();d.write("<body><script>var a=new Array(200000).fill(1.5);setTimeout(()=>parent.step(),1);<\/script>");d.close();n++}
+onload=()=>setTimeout(step,100)
+</script>

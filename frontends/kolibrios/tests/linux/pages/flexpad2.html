@@ -1,0 +1,15 @@
+<!DOCTYPE html><script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<style>body>div{width:320px}.f{display:flex;flex-direction:column}.t{padding-top:56.25%}</style>
+<div id=a1><div class=t></div></div>
+<div id=a2 class=f><div class=t></div></div>
+<div id=a3 class=f><div class=t style="overflow:hidden"></div></div>
+<div id=a4 class=f><div class=t style="position:relative"><div style="position:absolute;inset:0"></div></div></div>
+<div id=a5><div class=t style="overflow:hidden"></div></div>
+<div id=a6><span class=t style="display:block"></span></div>
+<div id=a7 class=f><span class=t style="display:block"></span></div>
+<div id=a8 class=f><div style="padding-top:180px"></div></div>
+<div id=a9 class=f><div class=t>x</div></div>
+<script>
+for (const id of ["a1","a2","a3","a4","a5","a6","a7","a8","a9"])
+	test(() => assert_equals(Math.floor(document.getElementById(id).getBoundingClientRect().height / 10), id === "a9" ? 19 : 18), id);
+</script>

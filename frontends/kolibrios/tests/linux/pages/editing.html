@@ -1,0 +1,57 @@
+<!DOCTYPE html><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>
+<style>div[contenteditable] { font: 16px/20px sans-serif; width: 300px } #p { white-space: pre-wrap }</style>
+<div id=h contenteditable><p id=a>Hello   world and more words to fill two lines of text</p><p id=b>Second</p></div>
+<div id=p contenteditable=true><p id=c><br></p></div><div id=no contenteditable=false>x</div><p id=plain>one <b id=bold>two</b> three</p>
+<script>
+const s = getSelection(), pos = (n, i) => { const r = new Range(); r.setStart(n, i); r.collapse(true); return r.getBoundingClientRect(); };
+test(() => {
+	assert_true(a.isContentEditable); assert_false(no.isContentEditable); assert_false(document.body.isContentEditable);
+	assert_equals(h.tabIndex, 0);
+}, "isContentEditable");
+test(() => {
+	const t = a.firstChild, x0 = pos(t, 0), x5 = pos(t, 5), x8 = pos(t, 8), box = a.getBoundingClientRect();
+	assert_approx_equals(x0.left, box.left, 1); assert_approx_equals(x0.top, box.top, 3);
+	assert_greater_than(x5.left, x0.left + 20); assert_between_exclusive(x8.left, x5.left + 2, x5.left + 8);
+	assert_greater_than(pos(t, t.length).top, x0.top + 15);
+	const r = new Range(); r.selectNodeContents(a); assert_equals(r.getClientRects().length, 2);
+	r.selectNodeContents(plain); const w = r.getBoundingClientRect(); r.selectNodeContents(bold);
+	assert_approx_equals(r.getBoundingClientRect().left, bold.getBoundingClientRect().left, 1);
+	assert_greater_than(w.width, r.getBoundingClientRect().width * 2);
+}, "rectangles of ranges");
+test(() => {
+	const t = a.firstChild;
+	for (const i of [0, 3, 5, 8, 12, 40, t.length]) {
+		const p = pos(t, i), r = document.caretRangeFromPoint(p.left + 1, p.top + 5);
+		assert_equals(r.startContainer, t); assert_equals(r.startOffset, i, "offset " + i);
+	}
+}, "place at a point");
+test(() => {
+	s.setBaseAndExtent(b.firstChild, 4, b.firstChild, 1);
+	assert_equals(s.anchorOffset, 4); assert_equals(s.focusOffset, 1); assert_equals(s.direction, "backward"); assert_equals(String(s), "eco");
+	s.collapse(b.firstChild, 2); s.modify("extend", "forward", "character"); assert_equals(String(s), "c");
+}, "selection");
+test(() => {
+	const seen = [];
+	h.addEventListener("beforeinput", e => seen.push(e.inputType + ":" + e.data + ":" + e.getTargetRanges().length));
+	h.addEventListener("input", e => seen.push("input"));
+	h.focus(); assert_equals(document.activeElement, h);
+	s.collapse(b.firstChild, 6);
+	document.execCommand("insertText", false, "!"); assert_equals(b.textContent, "Second!");
+	document.execCommand("delete"); assert_equals(b.textContent, "Second");
+	s.collapse(b.firstChild, 3); document.execCommand("insertParagraph");
+	assert_equals(h.children.length, 3); assert_equals(h.children[2].textContent, "ond"); assert_equals(b.textContent, "Sec");
+	document.execCommand("delete"); assert_equals(h.children.length, 2); assert_equals(b.textContent, "Second");
+	assert_equals(seen[0], "insertText:!:1"); assert_equals(seen[1], "input"); assert_equals(seen.length, 8);
+}, "commands");
+test(() => {
+	p.focus(); assert_equals(s.focusNode, c);
+	document.execCommand("insertText", false, "a"); assert_equals(p.innerHTML, '<p id="c">a</p>');
+	document.execCommand("insertText", false, " "); document.execCommand("insertText", false, "b"); assert_equals(c.textContent, "a b");
+	for (let i = 0; i < 3; i++) document.execCommand("delete"); assert_equals(p.innerHTML, '<p id="c"><br></p>');
+}, "empty paragraph");
+promise_test(async () => {
+	let n = 0; document.addEventListener("selectionchange", () => n++);
+	await new Promise(r => setTimeout(r, 20)); n = 0;
+	s.collapse(a.firstChild, 1); s.collapse(a.firstChild, 2); await new Promise(r => setTimeout(r, 20)); assert_equals(n, 1);
+}, "selectionchange");
+</script>

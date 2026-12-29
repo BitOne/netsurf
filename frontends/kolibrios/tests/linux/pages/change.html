@@ -1,0 +1,21 @@
+<!DOCTYPE html><meta charset=utf-8><title>change</title>
+<style>.row{padding:2px;border-bottom:1px solid #ccc}.row span{margin-right:8px}.on{background:#fd8}.wide{padding-left:40px}.col{display:flex}.col>div{flex:1}</style>
+<div class=col><div id=side><p id=t>text</p></div><div id=list></div></div><div id=abs style="position:absolute;top:5px;left:300px;width:50px;height:20px;background:red"></div>
+<script>
+const sizes=[300,3000,12000],out=[];
+function fill(n){let h="";for(let i=0;i<n/4;i++)h+=`<div class=row><span>Row ${i}</span><b>name ${i}</b><span>some text here</span></div>`;list.innerHTML=h}
+const rows=()=>list.children;
+const cases={
+ text:i=>{t.firstChild.data="text "+i},
+ rowtext:i=>{rows()[i*7%rows().length].children[1].firstChild.data="new "+i},
+ color:i=>{rows()[i*7%rows().length].classList.toggle("on")},
+ size:i=>{rows()[i*7%rows().length].classList.toggle("wide")},
+ append:i=>{const d=document.createElement("div");d.className="row";d.textContent="more "+i;list.append(d)},
+ remove:i=>{list.lastChild.remove()},
+ move:i=>{abs.style.left=300+i+"px"},
+ none:i=>{}};
+function run(){for(const n of sizes){fill(n);document.body.offsetHeight;
+ for(const c in cases){let k=0;const a=performance.now();let b;do{cases[c](k++);document.body.offsetHeight;b=performance.now()}while(b-a<250&&k<400);out.push(`${c} ${n} ${((b-a)/k).toFixed(3)}`)}}
+ console.log("RES "+out.join(";"));fetch("/res",{method:"POST",body:out.join(";")}).catch(()=>{});document.title="RES "+out.join(";");list.innerHTML="<pre>"+out.join("\n")+"</pre>"}
+setTimeout(run,500);
+</script>

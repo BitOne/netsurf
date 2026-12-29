@@ -1,0 +1,52 @@
+<!DOCTYPE html><title>Functions of a frame used on objects of the page</title>
+<script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<div id=d class="a b" title=x style="color:red"><p>text</p></div><form id=f><input id=i name=n value=v><textarea id=ta></textarea><select id=s><option>1</select></form><canvas id=c></canvas>
+<script>
+add_completion_callback(tests => tests.forEach(t => console.log((t.status ? 'BAD ' : 'good ') + t.name + ' ' + (t.message || ''))));
+const frame = document.createElement("iframe");
+frame.style.display = "none";
+document.body.append(frame);
+const other = frame.contentWindow;
+const call = (type, name, on, ...args) => other[type].prototype[name].call(on, ...args);
+const get = (type, name, on) => {
+	let p = other[type].prototype;
+	while (p && !Object.getOwnPropertyDescriptor(p, name)) p = Object.getPrototypeOf(p);
+	return Object.getOwnPropertyDescriptor(p, name).get.call(on);
+};
+const put = (type, name, on, value) => {
+	let p = other[type].prototype;
+	while (p && !Object.getOwnPropertyDescriptor(p, name)) p = Object.getPrototypeOf(p);
+	Object.getOwnPropertyDescriptor(p, name).set.call(on, value);
+};
+const cases = {
+	"history replaceState"() { call("History", "replaceState", history, {a: 1}, "", "?one"); assert_equals(location.search, "?one"); assert_equals(history.state.a, 1); },
+	"history pushState"() { const n = history.length; call("History", "pushState", history, {a: 2}, "", "?two"); assert_equals(location.search, "?two"); assert_equals(history.state.a, 2); assert_equals(history.length, n + 1); assert_equals(get("History", "length", history), n + 1); assert_equals(get("History", "state", history).a, 2); },
+	"node appendChild"() { const e = document.createElement("b"); call("Node", "appendChild", d, e); assert_equals(d.lastChild, e); call("Node", "removeChild", d, e); },
+	"node textContent"() { assert_equals(get("Node", "textContent", d), "text"); assert_equals(get("Node", "parentNode", d), document.body); },
+	"element attributes"() { assert_equals(call("Element", "getAttribute", d, "title"), "x"); call("Element", "setAttribute", d, "lang", "fr"); assert_equals(d.lang, "fr"); assert_equals(get("Element", "id", d), "d"); },
+	"element query"() { assert_equals(call("Element", "querySelector", d, "p"), d.firstChild); assert_true(call("Element", "matches", d, ".a")); assert_equals(call("Document", "querySelector", document, "#d"), d); assert_equals(call("Document", "createElement", document, "i").ownerDocument, document); },
+	"element innerHTML"() { assert_equals(get("Element", "innerHTML", d), "<p>text</p>"); put("Element", "innerHTML", d, "<p>text</p>"); assert_equals(d.children.length, 1); },
+	"class list"() { assert_true(other.DOMTokenList.prototype.contains.call(d.classList, "a")); assert_equals(get("Element", "classList", d).length, 2); },
+	"style"() { assert_equals(call("CSSStyleDeclaration", "getPropertyValue", d.style, "color"), "red"); assert_equals(call("CSSStyleDeclaration", "getPropertyValue", getComputedStyle(d), "color"), "rgb(255, 0, 0)"); },
+	"listeners"() { let n = 0; const f = () => n++; call("EventTarget", "addEventListener", d, "zz", f); call("EventTarget", "dispatchEvent", d, new Event("zz")); assert_equals(n, 1); call("EventTarget", "removeEventListener", d, "zz", f); d.dispatchEvent(new Event("zz")); assert_equals(n, 1); },
+	"listeners of window"() { let n = 0; const f = () => n++; other.addEventListener.call(window, "zz", f); window.dispatchEvent(new Event("zz")); assert_equals(n, 1); },
+	"event of the frame"() { let n = 0; d.addEventListener("yy", e => { n++; e.preventDefault(); }); const e = new other.Event("yy", {cancelable: true}); assert_false(d.dispatchEvent(e)); assert_true(e.defaultPrevented); assert_equals(n, 1); },
+	"event methods"() { const e = new Event("yy", {cancelable: true}); d.addEventListener("yy", e => call("Event", "preventDefault", e), {once: true}); d.dispatchEvent(e); assert_true(e.defaultPrevented); assert_equals(get("Event", "type", e), "yy"); assert_equals(get("Event", "target", e), d); },
+	"storage"() { call("Storage", "setItem", localStorage, "k", "v"); assert_equals(localStorage.getItem("k"), "v"); assert_equals(call("Storage", "getItem", localStorage, "k"), "v"); },
+	"cookie"() { assert_equals(get("Document", "cookie", document), document.cookie); assert_equals(get("Document", "body", document), document.body); },
+	"input value"() { assert_equals(get("HTMLInputElement", "value", i), "v"); put("HTMLInputElement", "value", i, "w"); assert_equals(i.value, "w"); put("HTMLTextAreaElement", "value", ta, "w"); assert_equals(ta.value, "w"); },
+	"form and select"() { assert_equals(get("HTMLFormElement", "elements", f).length, 3); assert_equals(get("HTMLSelectElement", "value", s), "1"); },
+	"request"() { const x = new XMLHttpRequest(); call("XMLHttpRequest", "open", x, "GET", "?"); assert_equals(x.readyState, 1); assert_equals(get("XMLHttpRequest", "readyState", x), 1); },
+	"url"() { const u = new URL("https://a.b/c?d=e"); assert_equals(get("URL", "pathname", u), "/c"); assert_equals(call("URLSearchParams", "get", u.searchParams, "d"), "e"); },
+	"observer"() { const o = new MutationObserver(() => {}); call("MutationObserver", "observe", o, d, {attributes: true}); d.title = "y"; assert_equals(call("MutationObserver", "takeRecords", o).length, 1); },
+	"range"() { const r = document.createRange(); call("Range", "selectNode", r, d); assert_equals(get("Range", "startContainer", r), document.body); },
+	"rect"() { assert_equals(call("Element", "getBoundingClientRect", d).width, d.offsetWidth); assert_equals(get("HTMLElement", "offsetWidth", d), d.offsetWidth); },
+	"time"() { assert_true(Math.abs(call("Performance", "now", performance) - performance.now()) < 50); },
+	"canvas"() { assert_true(call("HTMLCanvasElement", "getContext", c, "2d") !== null); call("CanvasRenderingContext2D", "fillRect", c.getContext("2d"), 0, 0, 5, 5); assert_equals(c.getContext("2d").getImageData(1, 1, 1, 1).data[3], 255); },
+	"timers"() { assert_equals(typeof other.setTimeout.call(window, () => {}, 1), "number"); },
+	"headers"() { const h = new Headers({a: "b"}); assert_equals(call("Headers", "get", h, "a"), "b"); },
+	"blob and form data"() { assert_equals(get("Blob", "size", new Blob(["abc"])), 3); const m = new FormData(); call("FormData", "append", m, "a", "b"); assert_equals(m.get("a"), "b"); },
+	"abort"() { const a = new AbortController(); call("AbortController", "abort", a); assert_true(a.signal.aborted); },
+};
+for (const [name, run] of Object.entries(cases)) test(run, name);
+</script>
