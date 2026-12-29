@@ -78,3 +78,29 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
 }
+
+bool js_user_event(jsthread *thread, const char *type, struct dom_node *target, const char *key, const int mouse[4])
+{
+	return false;
+}
+
+void js_animation_events(jsthread *thread, const struct html_animation_event *events, int count)
+{
+}
+
+void js_forget_window(struct browser_window *bw)
+{
+}
+
+void js_close_window(struct browser_window *bw)
+{
+}
+
+struct browser_window *js_thread_window(jsthread *thread)
+{
+	return NULL;
+}
+
+void js_flush_sheets(jsthread *thread)
+{
+}

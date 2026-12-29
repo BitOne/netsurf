@@ -6,7 +6,10 @@
 
 S_JAVASCRIPT_BINDING:=
 
-ifeq ($(NETSURF_USE_DUKTAPE),YES)
+ifeq ($(NETSURF_USE_SPIDERMONKEY),YES)
+# SpiderMonkey
+include content/handlers/javascript/spidermonkey/Makefile
+else ifeq ($(NETSURF_USE_DUKTAPE),YES)
 # Duktape
 include content/handlers/javascript/duktape/Makefile
 else

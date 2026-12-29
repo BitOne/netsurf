@@ -26,6 +26,7 @@
 #include "utils/errors.h"
 
 struct dom_event;
+struct browser_window;
 struct dom_document;
 struct dom_node;
 struct dom_element;
@@ -51,6 +52,8 @@ typedef struct jsheap jsheap;
  * and should be for object lifetime safety reasons.
  */
 typedef struct jsthread jsthread;
+
+struct html_animation_event;
 
 /**
  * Initialise javascript interpreter
@@ -132,6 +135,46 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
  * fire an event at a dom node
  */
 bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);
+
+/**
+ * Handle an action of the user: a mouse event, "hover", "key", "keyup",
+ * "input" or "changed".
+ *
+ * \param target The element, or NULL for the one with the focus
+ * \param key The name of the key or NULL
+ * \param mouse Position, button and held keys
+ * \return true if a script cancelled the event
+ */
+bool js_user_event(jsthread *thread, const char *type, struct dom_node *target, const char *key, const int mouse[4]);
+
+/** Go some pages back that scripts added, or forward if count is negative. */
+void js_go_back(jsthread *thread, int count);
+
+/** Get the browser window of a thread, or NULL. */
+struct browser_window *js_thread_window(jsthread *thread);
+
+/**
+ * Take over the style sheets that scripts have changed.
+ *
+ * \param thread  The thread of the page, or NULL
+ */
+void js_flush_sheets(jsthread *thread);
+
+/**
+ * Tell scripts what happened to animations
+ */
+void js_animation_events(jsthread *thread, const struct html_animation_event *events, int count);
+
+/**
+ * Forget a browser window that goes away
+ */
+void js_forget_window(struct browser_window *bw);
+
+/**
+ * Close the scripts of a browser window that is freed next, also those of a
+ * page that was still loading
+ */
+void js_close_window(struct browser_window *bw);
 
 bool
 js_dom_event_add_listener(jsthread *thread,
