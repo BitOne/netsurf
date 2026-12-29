@@ -183,6 +183,21 @@ fbtk_warp_pointer(fbtk_widget_t *widget, int x, int y, bool relative)
 
 }
 
+/**
+ * Handle the key for full screen. A key that is held down comes many times.
+ *
+ * \param down  true if the key went down, false if it went up
+ */
+static void
+fbtk_fullscreen_key(bool down)
+{
+	static bool held;
+
+	if (down && !held)
+		gui_toggle_fullscreen();
+	held = down;
+}
+
 /* exported function documented in fbtk.h */
 bool
 fbtk_event(fbtk_widget_t *root, nsfb_event_t *event, int timeout)
@@ -219,6 +234,9 @@ fbtk_event(fbtk_widget_t *root, nsfb_event_t *event, int timeout)
 			if ((event->value.keycode >= NSFB_KEY_MOUSE_1) &&
 			    (event->value.keycode <= NSFB_KEY_MOUSE_5)) {
 				fbtk_click(root, event);
+			} else if (event->value.keycode == NSFB_KEY_F11) {
+				fbtk_fullscreen_key(event->type ==
+						NSFB_EVENT_KEY_DOWN);
 			} else {
 				fbtk_input(root, event);
 			}

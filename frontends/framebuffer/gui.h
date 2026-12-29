@@ -40,6 +40,10 @@ struct gui_window {
 	struct fbtk_widget_s *url;
 	struct fbtk_widget_s *status;
 	struct fbtk_widget_s *throbber;
+	struct fbtk_widget_s *shield;
+	struct fbtk_widget_s *phone;
+	struct fbtk_widget_s *zoom;
+	struct fbtk_widget_s *full;
 	struct fbtk_widget_s *hscroll;
 	struct fbtk_widget_s *vscroll;
 	struct fbtk_widget_s *browser;
@@ -56,6 +60,9 @@ struct gui_window {
 extern struct gui_window *window_list;
 
 void gui_resize(struct fbtk_widget_s *root, int width, int height);
+
+/** Show the browser on the whole screen, or in its window again. */
+void gui_toggle_fullscreen(void);
 
 #endif /* NETSURF_FB_GUI_H */
 

@@ -31,6 +31,7 @@
 #include "utils/utils.h"
 #include "utils/log.h"
 #include "utils/utf8.h"
+#include "utils/linebreak.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plotters.h"
 #include "netsurf/bitmap.h"
@@ -38,6 +39,7 @@
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 #include "framebuffer/framebuffer.h"
+#include "framebuffer/path.h"
 #include "framebuffer/font.h"
 #include "framebuffer/bitmap.h"
 
@@ -176,6 +178,34 @@ framebuffer_plot_line(const struct redraw_context *ctx,
 }
 
 
+/** Mix a colour with what is in a rectangle. */
+static void blend_rectangle(const nsfb_bbox_t *rect, const plot_style_t *style)
+{
+	static uint32_t row[64];
+	nsfb_bbox_t clip, loc;
+	uint32_t value = (style->fill_colour & 0xffffff) |
+			(uint32_t) (255 - style->fill_clear) << 24;
+	int i, x, y;
+
+	nsfb_plot_get_clip(nsfb, &clip);
+	clip.x0 = max(clip.x0, rect->x0);
+	clip.y0 = max(clip.y0, rect->y0);
+	clip.x1 = min(clip.x1, rect->x1);
+	clip.y1 = min(clip.y1, rect->y1);
+	for (i = 0; i < 64; i++)
+		row[i] = value;
+	for (y = clip.y0; y < clip.y1; y++) {
+		for (x = clip.x0; x < clip.x1; x += 64) {
+			loc.x0 = x;
+			loc.y0 = y;
+			loc.x1 = min(x + 64, clip.x1);
+			loc.y1 = y + 1;
+			nsfb_plot_bitmap(nsfb, &loc, row, loc.x1 - x, 1, 64,
+					true);
+		}
+	}
+}
+
 /**
  * Plots a rectangle.
  *
@@ -203,7 +233,9 @@ framebuffer_plot_rectangle(const struct redraw_context *ctx,
 	rect.x1 = nsrect->x1;
 	rect.y1 = nsrect->y1;
 
-	if (style->fill_type != PLOT_OP_TYPE_NONE) {
+	if (style->fill_type != PLOT_OP_TYPE_NONE && style->fill_clear != 0) {
+		blend_rectangle(&rect, style);
+	} else if (style->fill_type != PLOT_OP_TYPE_NONE) {
 		nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
 	}
 
@@ -244,6 +276,24 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
 		   const int *p,
 		   unsigned int n)
 {
+	if (style->fill_clear != 0) {
+		static const float same[6] = { 1, 0, 0, 1, 0, 0 };
+		plot_style_t fill = *style;
+		float path[3 * 32];
+		unsigned int i;
+
+		if (n > 32)
+			return NSERROR_INVALID;
+		for (i = 0; i < n; i++) {
+			path[i * 3] = i == 0 ? PLOTTER_PATH_MOVE :
+					PLOTTER_PATH_LINE;
+			path[i * 3 + 1] = p[i * 2];
+			path[i * 3 + 2] = p[i * 2 + 1];
+		}
+		fill.stroke_type = PLOT_OP_TYPE_NONE;
+		return fb_path_draw(nsfb, &fill, path, n * 3, same) ?
+				NSERROR_OK : NSERROR_NOMEM;
+	}
 	if (!nsfb_plot_polygon(nsfb, p, n, style->fill_colour)) {
 		return NSERROR_INVALID;
 	}
@@ -271,8 +321,8 @@ framebuffer_plot_path(const struct redraw_context *ctx,
 		unsigned int n,
 		const float transform[6])
 {
-	NSLOG(netsurf, INFO, "path unimplemented");
-	return NSERROR_OK;
+	return fb_path_draw(nsfb, pstyle, p, n, transform) ? NSERROR_OK :
+			NSERROR_NOMEM;
 }
 
 
@@ -346,7 +396,7 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 	/* Optimise tiled plots of 1x1 bitmaps by replacing with a flat fill
 	 * of the area.  Can only be done when image is fully opaque. */
 	if ((bmwidth == 1) && (bmheight == 1)) {
-		if ((*(nsfb_colour_t *)bmptr & 0xff000000) != 0) {
+		if ((*(nsfb_colour_t *)bmptr >> 24) == 0xff) {
 			if (!nsfb_plot_rectangle_fill(nsfb, &clipbox,
 						      *(nsfb_colour_t *)bmptr)) {
 				return NSERROR_INVALID;
@@ -398,6 +448,187 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
 
 
 #ifdef FB_USE_FREETYPE
+/** Paint a glyph that has its own colours. */
+static void draw_picture(const FT_Bitmap *from, const nsfb_bbox_t *loc)
+{
+	nsfb_colour_t *pixels = malloc(from->width * from->rows *
+			sizeof(*pixels)), *to = pixels;
+	const uint8_t *p;
+	unsigned int i, j, a;
+
+	if (pixels == NULL)
+		return;
+	for (j = 0; j < from->rows; j++) {
+		p = from->buffer + (int) j * from->pitch;
+		for (i = 0; i < from->width; i++, p += 4) {
+			a = p[3];
+			*to++ = a == 0 ? 0 : a << 24 |
+					min(p[0] * 255u / a, 255u) << 16 |
+					min(p[1] * 255u / a, 255u) << 8 |
+					min(p[2] * 255u / a, 255u);
+		}
+	}
+	nsfb_plot_bitmap(nsfb, loc, pixels, from->width, from->rows,
+			from->width, true);
+	free(pixels);
+}
+
+/** Paint one glyph in the colour of a style. */
+static void draw_glyph(void *pw, FT_BitmapGlyph glyph, int x, int y,
+		bool thick)
+{
+	const struct plot_font_style *fstyle = pw;
+	nsfb_bbox_t loc;
+
+	loc.x0 = x + glyph->left;
+	loc.y0 = y - glyph->top;
+	loc.x1 = loc.x0 + glyph->bitmap.width;
+	loc.y1 = loc.y0 + glyph->bitmap.rows;
+	if (glyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
+		if (loc.x1 > loc.x0 && loc.y1 > loc.y0)
+			draw_picture(&glyph->bitmap, &loc);
+		return;
+	}
+	if (glyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+		nsfb_plot_glyph1(nsfb, &loc, glyph->bitmap.buffer,
+				glyph->bitmap.pitch, fstyle->foreground);
+		return;
+	}
+	nsfb_plot_glyph8(nsfb, &loc, glyph->bitmap.buffer,
+			glyph->bitmap.pitch, fstyle->foreground);
+	if (thick) {
+		loc.x0++;
+		loc.x1++;
+		nsfb_plot_glyph8(nsfb, &loc, glyph->bitmap.buffer,
+				glyph->bitmap.pitch, fstyle->foreground);
+	}
+}
+
+/** Where vertical text is painted. */
+struct turned_text {
+	const struct plot_font_style *fstyle;
+	int x; /**< start of the text */
+	int y;
+	bool left; /**< turned to the left */
+};
+
+/** Paint one glyph that is turned by 90 degrees. */
+static void draw_turned_glyph(void *pw, FT_BitmapGlyph glyph, int x, int y,
+		bool thick)
+{
+	const struct turned_text *t = pw;
+	const FT_Bitmap *from = &glyph->bitmap;
+	int width = from->width, rows = from->rows, i, j;
+	int along = x + glyph->left, down = y - glyph->top;
+	uint8_t *data, *row, value;
+	nsfb_bbox_t loc;
+
+	if (width == 0 || rows == 0)
+		return;
+	data = malloc(width * rows);
+	if (data == NULL)
+		return;
+	for (j = 0; j < rows; j++) {
+		row = from->buffer + j * from->pitch;
+		for (i = 0; i < width; i++) {
+			value = from->pixel_mode == FT_PIXEL_MODE_BGRA ?
+					row[i * 4 + 3] :
+					from->pixel_mode != FT_PIXEL_MODE_MONO ?
+					row[i] : (row[i >> 3] << (i & 7) &
+					0x80) != 0 ? 0xff : 0;
+			if (t->left)
+				data[(width - 1 - i) * rows + j] = value;
+			else
+				data[i * rows + rows - 1 - j] = value;
+		}
+	}
+	loc.x0 = t->left ? t->x + down : t->x - down - rows;
+	loc.y0 = t->left ? t->y - along - width : t->y + along;
+	loc.x1 = loc.x0 + rows;
+	loc.y1 = loc.y0 + width;
+	nsfb_plot_glyph8(nsfb, &loc, data, rows, t->fstyle->foreground);
+	if (thick) {
+		loc.y0 += t->left ? -1 : 1;
+		loc.y1 += t->left ? -1 : 1;
+		nsfb_plot_glyph8(nsfb, &loc, data, rows,
+				t->fstyle->foreground);
+	}
+	free(data);
+}
+
+/**
+ * Get a piece of vertical text whose letters all stand in the same way.
+ *
+ * \param fstyle   style of the text
+ * \param text     the text
+ * \param length   its length
+ * \param upright  updated to whether they stand upright
+ * \return the length of the piece
+ */
+static size_t turned_piece(const struct plot_font_style *fstyle,
+		const char *text, size_t length, bool *upright)
+{
+	size_t at = 0, next;
+	uint32_t c;
+	bool up;
+
+	if (fstyle->turn == PLOT_FONT_UPRIGHT) {
+		*upright = true;
+		return linebreak_cluster(text, length, 0);
+	}
+	*upright = false;
+	if (fstyle->turn != PLOT_FONT_MIXED)
+		return length;
+	while (at < length) {
+		c = utf8_to_ucs4(text + at, length - at);
+		next = c < 0x1100 ? utf8_next(text, length, at) :
+				linebreak_cluster(text, length, at);
+		up = c >= 0x1100 && linebreak_is_wide(c) &&
+				(c < 0x3008 || c > 0x301f || c == 0x3012 ||
+				c == 0x3013) && c != 0x30fc;
+		if (up) {
+			*upright = at == 0;
+			return at == 0 ? next : at;
+		}
+		at = next;
+	}
+	return length;
+}
+
+/** Paint vertical text. */
+static nserror plot_turned_text(const struct plot_font_style *fstyle, int x,
+		int y, const char *text, size_t length)
+{
+	struct turned_text t = { fstyle, x, y,
+			fstyle->turn == PLOT_FONT_LEFT };
+	struct plot_font_style flat = *fstyle;
+	int along = 0, next, ascent = 0, descent = 0, line, width;
+	size_t at, count;
+	bool upright;
+
+	flat.turn = PLOT_FONT_FLAT;
+	flat.letter_spacing = flat.word_spacing = flat.stretch = 0;
+	fb_font_metrics(fstyle, &ascent, &descent, &line);
+	for (at = 0; at < length; at += count, along = next) {
+		count = turned_piece(fstyle, text + at, length - at,
+				&upright);
+		if (at + count < length)
+			fb_font_width(fstyle, text, at + count, &next);
+		if (upright == false) {
+			fb_font_draw(fstyle, along, 0, text + at, count,
+					draw_turned_glyph, &t);
+			continue;
+		}
+		fb_font_width(&flat, text + at, count, &width);
+		line = fstyle->turn == PLOT_FONT_UPRIGHT ? ascent + descent :
+				width;
+		fb_font_draw(&flat, x + (ascent - descent - width) / 2,
+				y + along + (line + ascent - descent) / 2,
+				text + at, count, draw_glyph, &flat);
+	}
+	return NSERROR_OK;
+}
+
 /**
  * Text plotting.
  *
@@ -417,48 +648,10 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 		const char *text,
 		size_t length)
 {
-	uint32_t ucs4;
-	size_t nxtchr = 0;
-	FT_Glyph glyph;
-	FT_BitmapGlyph bglyph;
-	nsfb_bbox_t loc;
-
-	while (nxtchr < length) {
-		ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
-		nxtchr = utf8_next(text, length, nxtchr);
-
-		glyph = fb_getglyph(fstyle, ucs4);
-		if (glyph == NULL)
-			continue;
-
-		if (glyph->format == FT_GLYPH_FORMAT_BITMAP) {
-			bglyph = (FT_BitmapGlyph)glyph;
-
-			loc.x0 = x + bglyph->left;
-			loc.y0 = y - bglyph->top;
-			loc.x1 = loc.x0 + bglyph->bitmap.width;
-			loc.y1 = loc.y0 + bglyph->bitmap.rows;
-
-			/* now, draw to our target surface */
-			if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-			    nsfb_plot_glyph1(nsfb,
-					     &loc,
-					     bglyph->bitmap.buffer,
-					     bglyph->bitmap.pitch,
-					     fstyle->foreground);
-			} else {
-			    nsfb_plot_glyph8(nsfb,
-					     &loc,
-					     bglyph->bitmap.buffer,
-					     bglyph->bitmap.pitch,
-					     fstyle->foreground);
-			}
-		}
-		x += glyph->advance.x >> 16;
-
-	}
+	if (fstyle->turned)
+		return plot_turned_text(fstyle, x, y, text, length);
+	fb_font_draw(fstyle, x, y, text, length, draw_glyph, (void *) fstyle);
 	return NSERROR_OK;
-
 }
 
 #else
@@ -521,6 +714,31 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 #endif
 
 
+/** Read pixels that are on the screen. */
+static nserror framebuffer_plot_read(const struct redraw_context *ctx,
+		const struct rect *area, uint32_t *pixels, int stride)
+{
+	nsfb_bbox_t screen, row;
+	int y;
+
+	nsfb_get_geometry(nsfb, &screen.x1, &screen.y1, NULL);
+	if (area->x0 < 0 || area->y0 < 0 || area->x1 > screen.x1 ||
+			area->y1 > screen.y1)
+		return NSERROR_BAD_PARAMETER;
+	nsfb_plot_get_clip(nsfb, &screen);
+	nsfb_plot_set_clip(nsfb, NULL);
+	for (y = area->y0; y < area->y1; y++) {
+		row.x0 = area->x0;
+		row.y0 = y;
+		row.x1 = area->x1;
+		row.y1 = y + 1;
+		nsfb_plot_readrect(nsfb, &row, pixels + (y - area->y0) *
+				stride);
+	}
+	nsfb_plot_set_clip(nsfb, &screen);
+	return NSERROR_OK;
+}
+
 /** framebuffer plot operation table */
 const struct plotter_table fb_plotters = {
 	.clip = framebuffer_plot_clip,
@@ -532,6 +750,7 @@ const struct plotter_table fb_plotters = {
 	.path = framebuffer_plot_path,
 	.bitmap = framebuffer_plot_bitmap,
 	.text = framebuffer_plot_text,
+	.read = framebuffer_plot_read,
 	.option_knockout = true,
 };
 

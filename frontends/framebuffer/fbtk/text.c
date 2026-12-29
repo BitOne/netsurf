@@ -92,7 +92,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	nsfb_bbox_t bbox;
 	nsfb_bbox_t rect;
 	fbtk_widget_t *root;
-	plot_font_style_t font_style;
+	plot_font_style_t font_style = { 0 };
 	int caret_x, caret_y, caret_h;
 	int fh;
 	int padding;
@@ -213,7 +213,7 @@ fb_redraw_text_button(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	nsfb_bbox_t rect;
 	nsfb_bbox_t line;
 	nsfb_plot_pen_t pen;
-	plot_font_style_t font_style;
+	plot_font_style_t font_style = { 0 };
 	int fh;
 	int border;
 	fbtk_widget_t *root = fbtk_get_root_widget(widget);
@@ -304,7 +304,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int value;
 	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
 	char *temp;
-	plot_font_style_t font_style;
+	plot_font_style_t font_style = { 0 };
 	int fh;
 	int border;
 	bool caret_moved = false;
@@ -488,7 +488,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static int
 text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
-	plot_font_style_t font_style;
+	plot_font_style_t font_style = { 0 };
 	int fh;
 	int border;
 	size_t idx;
@@ -541,7 +541,7 @@ fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw)
 void
 fbtk_set_text(fbtk_widget_t *widget, const char *text)
 {
-	plot_font_style_t font_style;
+	plot_font_style_t font_style = { 0 };
 	int c_x, c_y, c_h;
 	int fh;
 	int border;

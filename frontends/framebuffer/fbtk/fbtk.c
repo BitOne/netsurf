@@ -795,6 +795,13 @@ fbtk_set_focus(fbtk_widget_t *widget)
 	root->u.root.input = widget;
 }
 
+/* exported function documented in fbtk.h */
+bool
+fbtk_has_focus(fbtk_widget_t *widget)
+{
+	return fbtk_get_root_widget(widget)->u.root.input == widget;
+}
+
 
 
 /* exported function docuemnted in fbtk.h */

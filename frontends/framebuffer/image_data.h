@@ -25,6 +25,15 @@ extern struct fbtk_bitmap left_arrow;
 extern struct fbtk_bitmap right_arrow;
 extern struct fbtk_bitmap reload;
 extern struct fbtk_bitmap stop_image;
+extern struct fbtk_bitmap shield_image;
+extern struct fbtk_bitmap shield_image_g;
+extern struct fbtk_bitmap zoom_image_100;
+extern struct fbtk_bitmap zoom_image_80;
+extern struct fbtk_bitmap zoom_image_62;
+extern struct fbtk_bitmap full_image;
+extern struct fbtk_bitmap full_image_g;
+extern struct fbtk_bitmap phone_image;
+extern struct fbtk_bitmap phone_image_g;
 extern struct fbtk_bitmap history_image;
 
 extern struct fbtk_bitmap left_arrow_g;

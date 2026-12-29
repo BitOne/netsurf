@@ -21,8 +21,10 @@
 #include <getopt.h>
 #include <assert.h>
 #include <string.h>
+#include <unistd.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <nsutils/time.h>
 
 #include <libnsfb.h>
@@ -43,6 +45,7 @@
 #include "netsurf/netsurf.h"
 #include "netsurf/cookie_db.h"
 #include "content/fetch.h"
+#include "content/adblock.h"
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
@@ -58,15 +61,23 @@
 #include "framebuffer/corewindow.h"
 
 
-#define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrutc"
+#define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsruzmaxtc"
 
 fbtk_widget_t *fbtk;
 
 static bool fb_complete = false;
 
+/** The browser covers the screen */
+static bool fullscreen = false;
+
+/** The toolbar is shown for a moment on the full screen */
+static bool toolbar_shown = false;
+
 struct gui_window *input_window = NULL;
 struct gui_window *search_current_window;
 struct gui_window *window_list = NULL;
+
+static void show_toolbar(struct gui_window *gw, bool show);
 
 /* private data for browser user widget */
 struct browser_widget_s {
@@ -146,6 +157,28 @@ fb_queue_redraw(struct fbtk_widget_s *widget, int x0, int y0, int x1, int y1)
 	}
 }
 
+/**
+ * Find how far to scroll, in steps that are whole pixels of the page.
+ *
+ * \param gw   the window
+ * \param at   place where it is
+ * \param pan  distance that is wanted
+ * \param end  last place in the page
+ * \return the distance
+ */
+static int whole_scroll(struct gui_window *gw, int at, int pan, int end)
+{
+	int step = browser_window_get_step(gw->bw), to = at + pan;
+
+	if (step == 1)
+		return min(to, end) - at;
+	if (to >= end)
+		return max(0, (end + step - 1) / step * step) - at;
+	if (abs(pan) < step)
+		to = pan < 0 ? to - step + 1 : pan > 0 ? to + step - 1 : to;
+	return max(0, to) / step * step - at;
+}
+
 /* queue a window scroll */
 static void
 widget_scroll_y(struct gui_window *gw, int y, bool abs)
@@ -166,13 +199,12 @@ widget_scroll_y(struct gui_window *gw, int y, bool abs)
 
 	height = fbtk_get_height(gw->browser);
 
+	bwidget->pany = whole_scroll(gw, bwidget->scrolly, bwidget->pany,
+			content_height - height);
+
 	/* dont pan off the top */
 	if ((bwidget->scrolly + bwidget->pany) < 0)
 		bwidget->pany = -bwidget->scrolly;
-
-	/* do not pan off the bottom of the content */
-	if ((bwidget->scrolly + bwidget->pany) > (content_height - height))
-		bwidget->pany = (content_height - height) - bwidget->scrolly;
 
 	if (bwidget->pany == 0)
 		return;
@@ -203,13 +235,12 @@ widget_scroll_x(struct gui_window *gw, int x, bool abs)
 
 	width = fbtk_get_width(gw->browser);
 
+	bwidget->panx = whole_scroll(gw, bwidget->scrollx, bwidget->panx,
+			content_width - width);
+
 	/* dont pan off the left */
 	if ((bwidget->scrollx + bwidget->panx) < 0)
 		bwidget->panx = - bwidget->scrollx;
-
-	/* do not pan off the right of the content */
-	if ((bwidget->scrollx + bwidget->panx) > (content_width - width))
-		bwidget->panx = (content_width - width) - bwidget->scrollx;
 
 	if (bwidget->panx == 0)
 		return;
@@ -219,6 +250,28 @@ widget_scroll_x(struct gui_window *gw, int x, bool abs)
 	fbtk_request_redraw(gw->browser);
 
 	fbtk_set_scroll_position(gw->hscroll, bwidget->scrollx + bwidget->panx);
+}
+
+/** Scroll the window up or down for the user, if the page lets them. */
+static void
+user_scroll_y(struct gui_window *gw, int y, bool abs)
+{
+	bool still_x, still_y;
+
+	browser_window_is_still(gw->bw, &still_x, &still_y);
+	if (still_y == false)
+		widget_scroll_y(gw, y, abs);
+}
+
+/** Scroll the window to the side for the user, if the page lets them. */
+static void
+user_scroll_x(struct gui_window *gw, int x, bool abs)
+{
+	bool still_x, still_y;
+
+	browser_window_is_still(gw->bw, &still_x, &still_y);
+	if (still_x == false)
+		widget_scroll_x(gw, x, abs);
 }
 
 static void
@@ -245,7 +298,8 @@ fb_pan(fbtk_widget_t *widget,
 	y = fbtk_get_absy(widget);
 
 	/* if the pan exceeds the viewport size just redraw the whole area */
-	if (bwidget->pany >= height || bwidget->pany <= -height ||
+	if (browser_window_has_fixed(bw) ||
+	    bwidget->pany >= height || bwidget->pany <= -height ||
 	    bwidget->panx >= width || bwidget->panx <= -width) {
 
 		bwidget->scrolly += bwidget->pany;
@@ -630,6 +684,10 @@ static void framebuffer_run(void)
 		if (fbtk_get_redraw_pending(fbtk))
 			timeout = 0;
 
+		/* data for a page is worth more than a long sleep */
+		if (timeout > 0 && fetch_wait(timeout))
+			timeout = 0;
+
 		if (fbtk_event(fbtk, &event, timeout)) {
 			if ((event.type == NSFB_EVENT_CONTROL) &&
 			    (event.value.controlcode ==  NSFB_CONTROL_QUIT))
@@ -697,7 +755,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			if (browser_window_scroll_at_point(gw->bw,
 							   x, y,
 							   0, -100) == false)
-				widget_scroll_y(gw, -100, false);
+				user_scroll_y(gw, -100, false);
 			break;
 
 		case NSFB_KEY_MOUSE_5:
@@ -705,7 +763,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			if (browser_window_scroll_at_point(gw->bw,
 							   x, y,
 							   0, 100) == false)
-				widget_scroll_y(gw, 100, false);
+				user_scroll_y(gw, 100, false);
 			break;
 
 		default:
@@ -815,6 +873,15 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int x = cbi->x + bwidget->scrollx;
 	int y = cbi->y + bwidget->scrolly;
 
+	if (fullscreen && gui_drag.state == GUI_DRAG_NONE) {
+		if (cbi->y <= 0 && !toolbar_shown) {
+			show_toolbar(gw, true);
+			return 0;
+		} else if (cbi->y > 10 && !fbtk_has_focus(gw->url)) {
+			show_toolbar(gw, false);
+		}
+	}
+
 	if (gui_drag.state == GUI_DRAG_PRESSED &&
 			(abs(x - gui_drag.x) > 5 ||
 			 abs(y - gui_drag.y) > 5)) {
@@ -868,14 +935,14 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		case NSFB_KEY_PAGEUP:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_PAGE_UP) == false)
-				widget_scroll_y(gw, -fbtk_get_height(
+				user_scroll_y(gw, -fbtk_get_height(
 						gw->browser), false);
 			break;
 
 		case NSFB_KEY_PAGEDOWN:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_PAGE_DOWN) == false)
-				widget_scroll_y(gw, fbtk_get_height(
+				user_scroll_y(gw, fbtk_get_height(
 						gw->browser), false);
 			break;
 
@@ -885,21 +952,21 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				/* CTRL held */
 				if (browser_window_key_press(gw->bw,
 						NS_KEY_LINE_END) == false)
-					widget_scroll_x(gw, INT_MAX, true);
+					user_scroll_x(gw, INT_MAX, true);
 
 			} else if (modifier & FBTK_MOD_RSHIFT ||
 					modifier & FBTK_MOD_LSHIFT) {
 				/* SHIFT held */
 				if (browser_window_key_press(gw->bw,
 						NS_KEY_WORD_RIGHT) == false)
-					widget_scroll_x(gw, fbtk_get_width(
+					user_scroll_x(gw, fbtk_get_width(
 						gw->browser), false);
 
 			} else {
 				/* no modifier */
 				if (browser_window_key_press(gw->bw,
 						NS_KEY_RIGHT) == false)
-					widget_scroll_x(gw, 100, false);
+					user_scroll_x(gw, 100, false);
 			}
 			break;
 
@@ -909,34 +976,34 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				/* CTRL held */
 				if (browser_window_key_press(gw->bw,
 						NS_KEY_LINE_START) == false)
-					widget_scroll_x(gw, 0, true);
+					user_scroll_x(gw, 0, true);
 
 			} else if (modifier & FBTK_MOD_RSHIFT ||
 					modifier & FBTK_MOD_LSHIFT) {
 				/* SHIFT held */
 				if (browser_window_key_press(gw->bw,
 						NS_KEY_WORD_LEFT) == false)
-					widget_scroll_x(gw, -fbtk_get_width(
+					user_scroll_x(gw, -fbtk_get_width(
 						gw->browser), false);
 
 			} else {
 				/* no modifier */
 				if (browser_window_key_press(gw->bw,
 						NS_KEY_LEFT) == false)
-					widget_scroll_x(gw, -100, false);
+					user_scroll_x(gw, -100, false);
 			}
 			break;
 
 		case NSFB_KEY_UP:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_UP) == false)
-				widget_scroll_y(gw, -100, false);
+				user_scroll_y(gw, -100, false);
 			break;
 
 		case NSFB_KEY_DOWN:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_DOWN) == false)
-				widget_scroll_y(gw, 100, false);
+				user_scroll_y(gw, 100, false);
 			break;
 
 		case NSFB_KEY_MINUS:
@@ -1130,6 +1197,138 @@ fb_osk_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+/** Load the lists of advertisements, once, when blocking is on. */
+static void fb_load_blocking(void)
+{
+	static const char *const names[] = { "easylist.txt",
+			"easyprivacy.txt" };
+	static bool loaded;
+	char *path;
+	size_t i;
+
+	if (loaded || nsoption_bool(block_advertisements) == false)
+		return;
+	loaded = true;
+	for (i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		path = filepath_find(respaths, names[i]);
+		if (path != NULL)
+			adblock_load(path);
+		free(path);
+	}
+}
+
+/** Get the name of the file with the choices of the user. */
+static bool fb_choices_path(char *path, size_t size)
+{
+	const char *home = getenv("HOME");
+
+	return home != NULL && snprintf(path, size, "%s/profile/Choices",
+			home) < (int) size;
+}
+
+/** Save the choices of the buttons in the toolbar, also on the disk. */
+static void fb_save_choices(void)
+{
+	char path[1024], *name;
+	FILE *f;
+
+	if (fb_choices_path(path, sizeof(path)) == false)
+		return;
+	name = strrchr(path, '/');
+	*name = 0;
+	mkdir(path, 0700);
+	*name = '/';
+	f = fopen(path, "w");
+	if (f == NULL)
+		return;
+	fprintf(f, "block_advertisements:%d\nmobile_sites:%d\npage_zoom:%d\n",
+			nsoption_bool(block_advertisements),
+			nsoption_bool(mobile_sites), nsoption_int(page_zoom));
+	fclose(f);
+	sync();
+}
+
+/* shield icon click routine: turn the blocking of advertisements on or off */
+static int
+fb_shield_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+
+	nsoption_set_bool(block_advertisements,
+			nsoption_bool(block_advertisements) == false);
+	fb_load_blocking();
+	fb_save_choices();
+	fbtk_set_bitmap(widget, nsoption_bool(block_advertisements) ?
+			&shield_image : &shield_image_g);
+	browser_window_load_again(gw->bw);
+	fbtk_set_text(gw->status, nsoption_bool(block_advertisements) ?
+			"Ad blocking is on" : "Ad blocking is off");
+	return 1;
+}
+
+/* phone icon click routine: ask sites for their version for phones, or not */
+static int
+fb_phone_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+
+	nsoption_set_bool(mobile_sites, nsoption_bool(mobile_sites) == false);
+	fb_save_choices();
+	fbtk_set_bitmap(widget, nsoption_bool(mobile_sites) ?
+			&phone_image : &phone_image_g);
+	browser_window_mobile_changed(gw->bw);
+	fbtk_set_text(gw->status, nsoption_bool(mobile_sites) ?
+			"Mobile sites are on" : "Mobile sites are off");
+	return 1;
+}
+
+/** Get the picture for the size of pages. */
+static struct fbtk_bitmap *fb_zoom_image(void)
+{
+	return nsoption_int(page_zoom) > 900 ? &zoom_image_100 :
+			nsoption_int(page_zoom) > 700 ? &zoom_image_80 :
+			&zoom_image_62;
+}
+
+/* zoom icon click routine: show pages at 100%, 80% or 62.5% */
+static int
+fb_zoom_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+	int zoom = nsoption_int(page_zoom);
+
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+
+	zoom = zoom > 900 ? 800 : zoom > 700 ? 625 : 1000;
+	nsoption_set_int(page_zoom, zoom);
+	fb_save_choices();
+	fbtk_set_bitmap(widget, fb_zoom_image());
+	browser_window_set_scale(gw->bw, zoom / 1000.0 *
+			nsoption_int(scale) / 100.0, true);
+	fbtk_set_text(gw->status, zoom == 1000 ? "Pages have their full size" :
+			zoom == 800 ? "Pages are shown at 80%" :
+			"Pages are shown at 62.5%");
+	return 1;
+}
+
+/* full screen icon click routine */
+static int
+fb_full_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+
+	gui_toggle_fullscreen();
+	return 1;
+}
+
 /* close browser window icon click routine */
 static int
 fb_close_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -1149,11 +1348,11 @@ fb_scroll_callback(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	switch (cbi->type) {
 	case FBTK_CBT_SCROLLY:
-		widget_scroll_y(gw, cbi->y, true);
+		user_scroll_y(gw, cbi->y, true);
 		break;
 
 	case FBTK_CBT_SCROLLX:
-		widget_scroll_x(gw, cbi->x, true);
+		user_scroll_x(gw, cbi->x, true);
 		break;
 
 	default:
@@ -1176,6 +1375,8 @@ fb_url_enter(void *pw, char *text)
 		browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
 				NULL, NULL, NULL);
 		nsurl_unref(url);
+		if (fullscreen)
+			fbtk_set_focus(window_list->browser);
 	}
 
 	return 0;
@@ -1375,6 +1576,70 @@ create_toolbar(struct gui_window *gw,
 			gw->reload = widget;
 			break;
 
+		case 'z': /* size of pages */
+			widget = fbtk_create_button(toolbar,
+						    (xdir == 1)?xpos : 
+						     xpos - zoom_image_100.width,
+						    padding,
+						    zoom_image_100.width,
+						    -padding,
+						    frame_col,
+						    fb_zoom_image(),
+						    fb_zoom_click,
+						    gw);
+			gw->zoom = widget;
+			break;
+
+		case 'x': /* full screen */
+			widget = fbtk_create_button(toolbar,
+						    (xdir == 1)?xpos : 
+						     xpos - full_image.width,
+						    padding,
+						    full_image.width,
+						    -padding,
+						    frame_col,
+						    fullscreen ?
+						     &full_image_g :
+						     &full_image,
+						    fb_full_click,
+						    gw);
+			gw->full = widget;
+			break;
+
+		case 'm': /* sites for phones */
+			widget = fbtk_create_button(toolbar,
+						    (xdir == 1)?xpos : 
+						     xpos - phone_image.width,
+						    padding,
+						    phone_image.width,
+						    -padding,
+						    frame_col,
+						    nsoption_bool(
+						     mobile_sites) ?
+						     &phone_image :
+						     &phone_image_g,
+						    fb_phone_click,
+						    gw);
+			gw->phone = widget;
+			break;
+
+		case 'a': /* blocking of advertisements */
+			widget = fbtk_create_button(toolbar,
+						    (xdir == 1)?xpos : 
+						     xpos - shield_image.width,
+						    padding,
+						    shield_image.width,
+						    -padding,
+						    frame_col,
+						    nsoption_bool(
+						     block_advertisements) ?
+						     &shield_image :
+						     &shield_image_g,
+						    fb_shield_click,
+						    gw);
+			gw->shield = widget;
+			break;
+
 		case 't': /* throbber/activity indicator */
 			widget = fbtk_create_bitmap(toolbar,
 						    (xdir == 1)?xpos : 
@@ -1547,6 +1812,38 @@ resize_toolbar(struct gui_window *gw,
 			h = -padding;
 			break;
 
+		case 'z': /* size of pages */
+			widget = gw->zoom;
+			x = (xdir == 1) ? xpos : xpos - zoom_image_100.width;
+			y = padding;
+			w = zoom_image_100.width;
+			h = -padding;
+			break;
+
+		case 'x': /* full screen */
+			widget = gw->full;
+			x = (xdir == 1) ? xpos : xpos - full_image.width;
+			y = padding;
+			w = full_image.width;
+			h = -padding;
+			break;
+
+		case 'm': /* sites for phones */
+			widget = gw->phone;
+			x = (xdir == 1) ? xpos : xpos - phone_image.width;
+			y = padding;
+			w = phone_image.width;
+			h = -padding;
+			break;
+
+		case 'a': /* blocking of advertisements */
+			widget = gw->shield;
+			x = (xdir == 1) ? xpos : xpos - shield_image.width;
+			y = padding;
+			w = shield_image.width;
+			h = -padding;
+			break;
+
 		case 't': /* throbber/activity indicator */
 			widget = gw->throbber;
 			x = (xdir == 1) ? xpos : xpos - throbber0.width;
@@ -1631,14 +1928,6 @@ create_browser_widget(struct gui_window *gw, int toolbar_height, int furniture_w
 	fbtk_set_handler(gw->browser, FBTK_CBT_CLICK, fb_browser_window_click, gw);
 	fbtk_set_handler(gw->browser, FBTK_CBT_STRIP_FOCUS, fb_browser_window_strip_focus, gw);
 	fbtk_set_handler(gw->browser, FBTK_CBT_POINTERMOVE, fb_browser_window_move, gw);
-}
-
-static void
-resize_browser_widget(struct gui_window *gw, int x, int y,
-		int width, int height)
-{
-	fbtk_set_pos_and_size(gw->browser, x, y, width, height);
-	browser_window_schedule_reformat(gw->bw);
 }
 
 static void
@@ -1745,18 +2034,21 @@ create_normal_browser_window(struct gui_window *gw, int furniture_width)
 	fbtk_set_focus(gw->browser);
 }
 
+/**
+ * Give the parts of a window their places.
+ *
+ * On the full screen there is only the page with its vertical scrollbar, and
+ * the toolbar while it is shown.
+ */
 static void
-resize_normal_browser_window(struct gui_window *gw, int furniture_width)
+place_window_parts(struct gui_window *gw, int furniture_width)
 {
-	bool resized;
 	int width, height;
 	int statusbar_width;
 	int toolbar_height = fbtk_get_height(gw->toolbar);
 
 	/* Resize the main window widget */
-	resized = fbtk_set_pos_and_size(gw->window, 0, 0, 0, 0);
-	if (!resized)
-		return;
+	fbtk_set_pos_and_size(gw->window, 0, 0, 0, 0);
 
 	width = fbtk_get_width(gw->window);
 	height = fbtk_get_height(gw->window);
@@ -1774,14 +2066,66 @@ resize_normal_browser_window(struct gui_window *gw, int furniture_width)
 	fbtk_set_pos_and_size(gw->bottom_right,
 			width - furniture_width, height - furniture_width,
 			furniture_width, furniture_width);
+	fbtk_set_mapping(gw->toolbar, !fullscreen || toolbar_shown);
+	fbtk_set_mapping(gw->status, !fullscreen);
+	fbtk_map_hscroll(gw->hscroll, !fullscreen);
+	fbtk_set_mapping(gw->bottom_right, !fullscreen);
+	if (fullscreen && !toolbar_shown)
+		toolbar_height = 0;
+	height -= toolbar_height;
+	if (!fullscreen)
+		height -= furniture_width;
 	fbtk_reposition_vscroll(gw->vscroll,
 			width - furniture_width,
-			toolbar_height, furniture_width,
-			height - toolbar_height - furniture_width);
-	resize_browser_widget(gw,
-			0, toolbar_height,
-			width - furniture_width,
-			height - furniture_width - toolbar_height);
+			toolbar_height, furniture_width, height);
+	fbtk_set_pos_and_size(gw->browser, 0, toolbar_height,
+			width - furniture_width, height);
+	fbtk_request_redraw(gw->window);
+}
+
+/** Place the parts of all windows again and lay out their pages. */
+static void
+resize_windows(void)
+{
+	struct gui_window *gw;
+
+	for (gw = window_list; gw != NULL; gw = gw->next) {
+		place_window_parts(gw, nsoption_int(fb_furniture_size));
+		browser_window_schedule_reformat(gw->bw);
+	}
+}
+
+/**
+ * Show or hide the toolbar on the full screen. The page moves, but is not laid
+ * out again.
+ */
+static void
+show_toolbar(struct gui_window *gw, bool show)
+{
+	if (show == toolbar_shown)
+		return;
+	toolbar_shown = show;
+	place_window_parts(gw, nsoption_int(fb_furniture_size));
+}
+
+/* exported function documented in gui.h */
+void
+gui_toggle_fullscreen(void)
+{
+	struct gui_window *gw;
+
+	fullscreen = !fullscreen;
+	toolbar_shown = false;
+	for (gw = window_list; gw != NULL; gw = gw->next) {
+		if (gw->full != NULL)
+			fbtk_set_bitmap(gw->full, fullscreen ?
+					&full_image_g : &full_image);
+		if (fullscreen)
+			fbtk_set_focus(gw->browser);
+	}
+	if (nsfb_set_parameters(fbtk_get_nsfb(fbtk),
+			fullscreen ? "fullscreen" : "window") <= 0)
+		resize_windows();
 }
 
 static void gui_window_add_to_window_list(struct gui_window *gw)
@@ -1838,6 +2182,8 @@ gui_window_create(struct browser_window *bw,
 	gw->bw = bw;
 
 	create_normal_browser_window(gw, nsoption_int(fb_furniture_size));
+	if (fullscreen)
+		place_window_parts(gw, nsoption_int(fb_furniture_size));
 
 	/* map and request redraw of gui window */
 	fbtk_set_mapping(gw->window, true);
@@ -1892,8 +2238,8 @@ gui_window_get_scroll(struct gui_window *g, int *sx, int *sy)
 {
 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
 
-	*sx = bwidget->scrollx;
-	*sy = bwidget->scrolly;
+	*sx = bwidget->scrollx + bwidget->panx;
+	*sy = bwidget->scrolly + bwidget->pany;
 
 	return true;
 }
@@ -1934,8 +2280,13 @@ gui_window_set_scroll(struct gui_window *gw, const struct rect *rect)
 static nserror
 gui_window_get_dimensions(struct gui_window *gw, int *width, int *height)
 {
+	if (gw->browser == NULL)
+		return NSERROR_BAD_PARAMETER;
+
 	*width = fbtk_get_width(gw->browser);
 	*height = fbtk_get_height(gw->browser);
+	if (fullscreen && toolbar_shown)
+		*height += fbtk_get_height(gw->toolbar);
 
 	return NSERROR_OK;
 }
@@ -1944,7 +2295,14 @@ static void
 gui_window_update_extent(struct gui_window *gw)
 {
 	int w, h;
+	bool still_x, still_y;
+
 	browser_window_get_extents(gw->bw, true, &w, &h);
+	browser_window_is_still(gw->bw, &still_x, &still_y);
+	if (still_x)
+		w = fbtk_get_width(gw->browser);
+	if (still_y)
+		h = fbtk_get_height(gw->browser);
 
 	fbtk_set_scroll_parameters(gw->hscroll, 0, w,
 			fbtk_get_width(gw->browser), 100);
@@ -1993,6 +2351,7 @@ static nserror
 gui_window_set_url(struct gui_window *g, nsurl *url)
 {
 	fbtk_set_text(g->url, nsurl_access(url));
+	fb_update_back_forward(g);
 	return NSERROR_OK;
 }
 
@@ -2169,6 +2528,7 @@ static struct gui_misc_table framebuffer_misc_table = {
 	.schedule = framebuffer_schedule,
 
 	.quit = gui_quit,
+	.run_scheduled = schedule_run,
 };
 
 /**
@@ -2183,6 +2543,7 @@ main(int argc, char** argv)
 {
 	struct browser_window *bw;
 	char *options;
+	char choices[1024];
 	char *messages;
 	nsurl *url;
 	nserror ret;
@@ -2218,7 +2579,10 @@ main(int argc, char** argv)
 	options = filepath_find(respaths, "Choices");
 	nsoption_read(options, nsoptions);
 	free(options);
+	if (fb_choices_path(choices, sizeof(choices)))
+		nsoption_read(choices, nsoptions);
 	nsoption_commandline(&argc, argv, nsoptions);
+	fb_load_blocking();
 
 	/* message init */
 	messages = filepath_find(respaths, "Messages");
@@ -2292,7 +2656,6 @@ main(int argc, char** argv)
 
 void gui_resize(fbtk_widget_t *root, int width, int height)
 {
-	struct gui_window *gw;
 	nsfb_t *nsfb = fbtk_get_nsfb(root);
 
 	/* Enforce a minimum */
@@ -2310,10 +2673,7 @@ void gui_resize(fbtk_widget_t *root, int width, int height)
 	fewidth = width;
 	feheight = height;
 
-	for (gw = window_list; gw != NULL; gw = gw->next) {
-		resize_normal_browser_window(gw,
-				nsoption_int(fb_furniture_size));
-	}
+	resize_windows();
 
 	fbtk_request_redraw(root);
 }

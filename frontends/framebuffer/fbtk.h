@@ -431,6 +431,14 @@ void fbtk_reposition_hscroll(fbtk_widget_t *scrollh,
 		int x, int y, int width, int height);
 
 /**
+ * Show or hide a horizontal scroll widget with its buttons
+ *
+ * @param scrollh  the horizontal scroll widget
+ * @param mapped   true to show it
+ */
+void fbtk_map_hscroll(fbtk_widget_t *scrollh, bool mapped);
+
+/**
  * Move and/or resize a vertical scroll widget
  *
  * @param scrollv  the vertical scroll widget
@@ -594,6 +602,13 @@ void fbtk_set_text(fbtk_widget_t *widget, const char *text);
  * @param widget Widget to be given input focus.
  */
 void fbtk_set_focus(fbtk_widget_t *widget);
+
+/**
+ * Whether a widget gets the keys.
+ *
+ * @param widget The widget to ask about.
+ */
+bool fbtk_has_focus(fbtk_widget_t *widget);
 
 
 /**

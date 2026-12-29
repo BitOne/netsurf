@@ -34,6 +34,7 @@
 #include "netsurf/plotters.h"
 #include "netsurf/content.h"
 
+#include "framebuffer/path.h"
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 #include "framebuffer/framebuffer.h"
@@ -269,6 +270,27 @@ bitmap_render(struct bitmap *bitmap,
 	return NSERROR_OK;
 }
 
+/**
+ * Paint into a bitmap.
+ *
+ * \param bitmap  The bitmap to paint to.
+ * \param paint   Function that paints with the context it gets.
+ * \param pw      Argument for this function.
+ */
+static void bitmap_paint(void *bitmap, void (*paint)(
+		const struct redraw_context *ctx, void *pw), void *pw)
+{
+	struct redraw_context ctx = {
+		.interactive = false,
+		.background_images = true,
+		.plot = &fb_plotters
+	};
+	nsfb_t *current = framebuffer_set_surface(bitmap);
+
+	paint(&ctx, pw);
+	framebuffer_set_surface(current);
+}
+
 static struct gui_bitmap_table bitmap_table = {
 	.create = bitmap_create,
 	.destroy = bitmap_destroy,
@@ -280,6 +302,8 @@ static struct gui_bitmap_table bitmap_table = {
 	.get_height = bitmap_get_height,
 	.modified = bitmap_modified,
 	.render = bitmap_render,
+	.paint = bitmap_paint,
+	.path = fb_path_rows,
 };
 
 struct gui_bitmap_table *framebuffer_bitmap_table = &bitmap_table;

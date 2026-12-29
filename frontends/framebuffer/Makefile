@@ -21,6 +21,11 @@ CFLAGS += '-DNETSURF_FB_FONT_SANS_SERIF_ITALIC="$(NETSURF_FB_FONT_SANS_SERIF_ITA
 CFLAGS += '-DNETSURF_FB_FONT_SANS_SERIF_ITALIC_BOLD="$(NETSURF_FB_FONT_SANS_SERIF_ITALIC_BOLD)"'
 CFLAGS += '-DNETSURF_FB_FONT_SERIF="$(NETSURF_FB_FONT_SERIF)"'
 CFLAGS += '-DNETSURF_FB_FONT_SERIF_BOLD="$(NETSURF_FB_FONT_SERIF_BOLD)"'
+CFLAGS += '-DNETSURF_FB_FONT_SERIF_ITALIC="$(NETSURF_FB_FONT_SERIF_ITALIC)"'
+CFLAGS += '-DNETSURF_FB_FONT_SERIF_ITALIC_BOLD="$(NETSURF_FB_FONT_SERIF_ITALIC_BOLD)"'
+CFLAGS += '-DNETSURF_FB_FONT_SYMBOLS="$(NETSURF_FB_FONT_SYMBOLS)"'
+CFLAGS += '-DNETSURF_FB_FONT_EASTERN="$(NETSURF_FB_FONT_EASTERN)"'
+CFLAGS += '-DNETSURF_FB_FONT_EMOJI="$(NETSURF_FB_FONT_EMOJI)"'
 CFLAGS += '-DNETSURF_FB_FONT_MONOSPACE="$(NETSURF_FB_FONT_MONOSPACE)"'
 CFLAGS += '-DNETSURF_FB_FONT_MONOSPACE_BOLD="$(NETSURF_FB_FONT_MONOSPACE_BOLD)"'
 CFLAGS += '-DNETSURF_FB_FONT_CURSIVE="$(NETSURF_FB_FONT_CURSIVE)"'
@@ -91,6 +96,15 @@ FB_IMAGE_right_arrow := icons/forward.png
 FB_IMAGE_reload := icons/reload.png
 FB_IMAGE_stop_image := icons/stop.png
 FB_IMAGE_history_image := icons/history.png
+FB_IMAGE_shield_image := icons/shield.png
+FB_IMAGE_shield_image_g := icons/shield_g.png
+FB_IMAGE_zoom_image_100 := icons/zoom_100.png
+FB_IMAGE_zoom_image_80 := icons/zoom_80.png
+FB_IMAGE_zoom_image_62 := icons/zoom_62.png
+FB_IMAGE_full_image := icons/full.png
+FB_IMAGE_full_image_g := icons/full_g.png
+FB_IMAGE_phone_image := icons/phone.png
+FB_IMAGE_phone_image_g := icons/phone_g.png
 
 FB_IMAGE_left_arrow_g := icons/back_g.png
 FB_IMAGE_right_arrow_g := icons/forward_g.png
@@ -173,13 +187,19 @@ $(eval $(foreach V,$(filter FB_FONT_$(NETSURF_FB_FONTLIB)_%,$(.VARIABLES)),$(cal
 
 # S_FRONTEND are sources purely for the framebuffer build
 S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c	\
-	findfile.c corewindow.c local_history.c clipboard.c
+	findfile.c corewindow.c local_history.c clipboard.c path.c
 
 # toolkit sources
 S_FRAMEBUFFER_FBTK := fbtk.c event.c fill.c bitmap.c user.c window.c 	\
 	text.c scroll.c osk.c 
 
 S_FRONTEND += font_$(NETSURF_FB_FONTLIB).c
+ifeq ($(NETSURF_FB_FONTLIB),freetype)
+  # shaping of text, with the HarfBuzz library in ../harfbuzz
+  S_FRONTEND += font_words.c font_shape.c harfbuzz.cpp
+  CFLAGS += -I$(CURDIR)/../harfbuzz/src
+  CXXFLAGS += -I$(CURDIR)/../harfbuzz/src
+endif
 
 S_FRONTEND += $(addprefix fbtk/,$(S_FRAMEBUFFER_FBTK))
 

@@ -529,6 +529,17 @@ fbtk_reposition_hscroll(fbtk_widget_t *scrollh,
 			scrollr.width, height);
 }
 
+/* exported function documented in fbtk.h */
+void
+fbtk_map_hscroll(fbtk_widget_t *hscroll, bool mapped)
+{
+	assert(hscroll->type == FB_WIDGET_TYPE_HSCROLL);
+
+	fbtk_set_mapping(hscroll, mapped);
+	fbtk_set_mapping(hscroll->u.scroll.btnul, mapped);
+	fbtk_set_mapping(hscroll->u.scroll.btndr, mapped);
+}
+
 
 /* exported function documented in fbtk.h */
 bool

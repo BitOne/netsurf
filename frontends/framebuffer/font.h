@@ -57,8 +57,11 @@ nserror fb_font_position(const struct plot_font_style *fstyle, const char *strin
  */
 nserror fb_font_width(const struct plot_font_style *fstyle, const char *string, size_t length, int *width);
 
-
 #ifdef FB_USE_FREETYPE
+/** Get the ascent, descent and line height of a font in pixels. */
+nserror fb_font_metrics(const struct plot_font_style *fstyle, int *ascent,
+		int *descent, int *line);
+
 #include "framebuffer/font_freetype.h"
 #else
 #include "framebuffer/font_internal.h"
