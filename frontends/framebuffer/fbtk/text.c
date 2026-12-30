@@ -362,6 +362,20 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		caret_moved = true;
 		break;
 
+	case NSFB_KEY_DELETE:
+		if (widget->u.text.idx >= widget->u.text.len)
+			break;
+		memmove(widget->u.text.text + widget->u.text.idx,
+				widget->u.text.text + widget->u.text.idx + 1,
+				widget->u.text.len - widget->u.text.idx);
+		widget->u.text.len--;
+
+		fb_font_width(&font_style, widget->u.text.text,
+				widget->u.text.len, &widget->u.text.width);
+
+		caret_moved = true;
+		break;
+
 	case NSFB_KEY_RETURN:
 		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
 		break;
