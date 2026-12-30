@@ -1392,6 +1392,8 @@ void html_media_close(html_content *c)
 	struct media *m;
 
 	for (m = players; m != NULL; m = m->next)
-		if (m->c == c)
+		if (m->c == c) {
 			html_media_play(m->node, false, 1, 1);
+			m->place = (struct rect) { 0 };
+		}
 }
