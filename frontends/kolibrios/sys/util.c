@@ -4,6 +4,8 @@ static struct lock debug_lock;
 static u64 tsc_base;
 static u32 tsc_khz;
 static u64 wall_base;
+static u64 wall_checked;
+static struct lock wall_lock;
 
 void *memcpy(void *to, const void *from, u32 size) {
     void *result = to;
@@ -188,6 +190,16 @@ static u32 date_seconds(u32 year, u32 month, u32 day) {
     return days * 86400;
 }
 
+/* Reads the clock of the system in seconds since 1970. Returns 0 if it changed its hour meanwhile. */
+static u32 read_clock(void) {
+    u32 clock = kos(3, 0, 0, 0, 0, 0), date = kos(29, 0, 0, 0, 0, 0);
+    if ((kos(3, 0, 0, 0, 0, 0) & 255) != (clock & 255)) return 0;
+    return date_seconds(2000 + from_bcd(date & 255), from_bcd(date >> 8 & 255),
+                        from_bcd(date >> 16 & 255)) +
+           from_bcd(clock & 255) * 3600 + from_bcd(clock >> 8 & 255) * 60 +
+           from_bcd(clock >> 16 & 255);
+}
+
 /* Calibrates the time stamp counter against the 100 Hz system timer. */
 void time_init(void) {
     u32 tick = kos(26, 9, 0, 0, 0, 0), next;
@@ -196,11 +208,8 @@ void time_init(void) {
     while (kos(26, 9, 0, 0, 0, 0) - next < 20) kos(5, 1, 0, 0, 0, 0);
     tsc_khz = (u32)((read_tsc() - start) / 200);
     tsc_base = start;
-    u32 clock = kos(3, 0, 0, 0, 0, 0), date = kos(29, 0, 0, 0, 0, 0);
-    u32 seconds = date_seconds(2000 + from_bcd(date & 255),
-                               from_bcd(date >> 8 & 255), from_bcd(date >> 16 & 255));
-    seconds += from_bcd(clock & 255) * 3600 + from_bcd(clock >> 8 & 255) * 60 +
-               from_bcd(clock >> 16 & 255);
+    u32 seconds;
+    while ((seconds = read_clock()) == 0) yield();
     wall_base = seconds * NS - now();
 }
 
@@ -212,7 +221,20 @@ u64 now(void) {
     return NS + ms * 1000000 + (u64)rest * 1000000 / tsc_khz;
 }
 
-u64 wall_clock(void) { return wall_base + now(); }
+/* Time in nanoseconds since 1970. Follows the clock of the system when it is set. */
+u64 wall_clock(void) {
+    lock(&wall_lock);
+    u64 time = now(), result;
+    if (time - wall_checked >= 5 * NS) {
+        u64 seconds = read_clock(), here = wall_base + time;
+        wall_checked = time;
+        if (seconds && (seconds * NS > here + 3 * NS || seconds * NS + 3 * NS < here))
+            wall_base = seconds * NS - time;
+    }
+    result = wall_base + time;
+    unlock(&wall_lock);
+    return result;
+}
 
 /* 64-bit by 64-bit division, called by code the compiler generates. */
 u64 __udivmoddi4(u64 a, u64 b, u64 *rest) {

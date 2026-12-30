@@ -18,6 +18,7 @@
 
 #include <time.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "utils/sys_time.h"
 #include "utils/log.h"
@@ -37,6 +38,16 @@ struct nscallback
 	void (*callback)(void *p);
 	void *p;
 };
+
+/** Read a clock that does not jump when the date is set. */
+static void read_clock(struct timeval *tv)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	tv->tv_sec = now.tv_sec;
+	tv->tv_usec = now.tv_nsec / 1000;
+}
 
 /**
  * Unschedule a callback.
@@ -111,7 +122,7 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p)
 
 	nscb = calloc(1, sizeof(struct nscallback));
 
-	gettimeofday(&nscb->tv, NULL);
+	read_clock(&nscb->tv);
 	timeradd(&nscb->tv, &tv, &nscb->tv);
 
 	nscb->callback = callback;
@@ -142,7 +153,7 @@ int schedule_run(void)
         prev_nscb = NULL;
 	nexttime = cur_nscb->tv;
 
-	gettimeofday(&tv, NULL);
+	read_clock(&tv);
 
         while (cur_nscb != NULL) {
                 if (timercmp(&tv, &cur_nscb->tv, >)) {
@@ -198,7 +209,7 @@ void list_schedule(void)
 	struct timeval tv;
         struct nscallback *cur_nscb;
 
-	gettimeofday(&tv, NULL);
+	read_clock(&tv);
 
         NSLOG(netsurf, INFO, "schedule list at %ld:%ld", tv.tv_sec,
               tv.tv_usec);
