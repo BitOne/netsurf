@@ -144,11 +144,17 @@ touch. A border stays at least one pixel wide. The page scrolls in steps that
 are whole pixels at both sizes (5 pixels at 62.5%, 4 pixels at 80%), so the part
 that is copied fits the part that is drawn again.
 
+## Loading
+
+A blue bar below the toolbar shows that a page is loading. It grows with time,
+it does not measure what is left. It goes away when the page and its pictures
+are there. The bar is also there on the full screen.
+
 ## Full screen
 
 Press F11, or click the button with four corners in the toolbar. The page then
 covers the whole screen, without the window frame, the toolbar and the taskbar.
-Only the vertical scrollbar stays.
+Only the vertical scrollbar and the loading bar stay.
 
 To get the toolbar, move the mouse to the top edge of the screen. It goes away
 when the mouse moves back into the page. It stays while you type an address.

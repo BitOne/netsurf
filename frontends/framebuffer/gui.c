@@ -95,6 +95,10 @@ struct browser_widget_s {
 	int panx, pany; /**< Panning required. */
 };
 
+/** Height of the strip that shows how far a page is loaded */
+#define LOAD_BAR_HEIGHT 3
+#define LOAD_BAR_COLOUR 0xFFE0701A
+
 static struct gui_drag {
 	enum state {
 		GUI_DRAG_NONE,
@@ -1909,6 +1913,35 @@ fb_browser_window_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+/** Paint the strip that shows how far a page is loaded. */
+static int
+fb_load_bar_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+	nsfb_t *nsfb = fbtk_get_nsfb(widget);
+	nsfb_bbox_t all, part;
+
+	fbtk_get_bbox(widget, &all);
+	part = all;
+	part.x1 = all.x0 + (all.x1 - all.x0) * gw->load_step / 1000;
+	nsfb_claim(nsfb, &all);
+	nsfb_plot_rectangle_fill(nsfb, &all, FB_FRAME_COLOUR);
+	if (part.x1 > part.x0)
+		nsfb_plot_rectangle_fill(nsfb, &part, LOAD_BAR_COLOUR);
+	nsfb_update(nsfb, &all);
+	return 0;
+}
+
+/** Fill a part of the strip below the toolbar, in 1/1000. */
+static void set_load_step(struct gui_window *gw, int step)
+{
+	if (gw->load_step == step)
+		return;
+	gw->load_step = step;
+	if (gw->load_bar != NULL)
+		fbtk_request_redraw(gw->load_bar);
+}
+
 static void
 create_browser_widget(struct gui_window *gw, int toolbar_height, int furniture_width)
 {
@@ -2016,6 +2049,14 @@ create_normal_browser_window(struct gui_window *gw, int furniture_width)
 
 	gw->bottom_right = widget;
 
+	if (toolbar != NULL) {
+		gw->load_bar = fbtk_create_user(gw->window, 0, toolbar_height,
+				0, LOAD_BAR_HEIGHT, NULL);
+		fbtk_set_handler(gw->load_bar, FBTK_CBT_REDRAW,
+				fb_load_bar_redraw, gw);
+		toolbar_height += LOAD_BAR_HEIGHT;
+	}
+
 	/* create vertical scrollbar */
 	gw->vscroll = fbtk_create_vscroll(gw->window,
 					  fbtk_get_width(gw->window) - furniture_width,
@@ -2072,6 +2113,11 @@ place_window_parts(struct gui_window *gw, int furniture_width)
 	fbtk_set_mapping(gw->bottom_right, !fullscreen);
 	if (fullscreen && !toolbar_shown)
 		toolbar_height = 0;
+	if (gw->load_bar != NULL) {
+		fbtk_set_pos_and_size(gw->load_bar, 0, toolbar_height, 0,
+				LOAD_BAR_HEIGHT);
+		toolbar_height += LOAD_BAR_HEIGHT;
+	}
 	height -= toolbar_height;
 	if (!fullscreen)
 		height -= furniture_width;
@@ -2408,6 +2454,7 @@ throbber_advance(void *pw)
 
 	if (g->throbber_index >= 0) {
 		fbtk_set_bitmap(g->throbber, image);
+		set_load_step(g, g->load_step + (950 - g->load_step) / 50);
 		framebuffer_schedule(100, throbber_advance, g);
 	}
 }
@@ -2416,6 +2463,7 @@ static void
 gui_window_start_throbber(struct gui_window *g)
 {
 	g->throbber_index = 0;
+	set_load_step(g, max(g->load_step, 100));
 	framebuffer_schedule(100, throbber_advance, g);
 }
 
@@ -2424,6 +2472,7 @@ gui_window_stop_throbber(struct gui_window *gw)
 {
 	gw->throbber_index = -1;
 	fbtk_set_bitmap(gw->throbber, &throbber0);
+	set_load_step(gw, 0);
 
 	fb_update_back_forward(gw);
 

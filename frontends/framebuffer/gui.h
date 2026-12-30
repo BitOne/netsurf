@@ -50,6 +50,10 @@ struct gui_window {
 	struct fbtk_widget_s *toolbar;
 	struct fbtk_widget_s *bottom_right;
 
+	/** Strip below the toolbar that shows how far a page is loaded */
+	struct fbtk_widget_s *load_bar;
+	int load_step; /**< Filled part in 1/1000, 0 when nothing loads */
+
 	int throbber_index;
 
 	struct gui_window *next;
