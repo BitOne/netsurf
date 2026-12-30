@@ -95,7 +95,10 @@ for (const l of LINE)
 	PARTS["border-" + l] = sides("border", "-" + l);
 for (const s of SIDES)
 	PARTS["border-" + s] = LINE.map(l => "border-" + s + "-" + l);
-PARTS.border = [...LINE.flatMap(l => PARTS["border-" + l]), "border-image"];
+PARTS["border-image"] = ["source", "slice", "width", "outset", "repeat"]
+	.map(l => "border-image-" + l);
+PARTS.border = [...LINE.flatMap(l => PARTS["border-" + l]),
+	...PARTS["border-image"]];
 
 /** Shorthands that a property can be a part of, the longest first. */
 const PART_OF = new Map();
@@ -122,6 +125,8 @@ for (const m of ["", "min-", "max-"]) {
 	logical(m + "inline-size", a => m + (a === "top" ? "width" : "height"));
 	logical(m + "block-size", a => m + (a === "top" ? "height" : "width"));
 }
+logical("overflow-inline", a => a === "top" ? "overflow-x" : "overflow-y");
+logical("overflow-block", a => a === "top" ? "overflow-y" : "overflow-x");
 for (const [name, to, end] of [["margin", "margin-", ""],
 		["padding", "padding-", ""], ["inset", "", ""],
 		["scroll-margin", "scroll-margin-", ""],
@@ -151,7 +156,7 @@ const NUMBER_START = /^[-+.\d]|^(calc|min|max|clamp)\(/i;
 const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
 const COLOR_NAME = /(^|-)color$/;
 const KEEPS_CASE = /^(animation|transition|font-family|will-change|counter|content|quotes|page|view-transition|list-style|container|grid-(area|row|column|template))/;
-const CHECKED = /^(font-(kerning|feature-settings|variation-settings|optical-sizing|variant(-.*)?|stretch|size-adjust|language-override|palette|synthesis(-.*)?)|grid(-(area|auto-|column|row|template).*)?|transform|transform-origin|translate|rotate|scale|aspect-ratio|object-fit|text-overflow|overflow-clip-margin|overflow-wrap|word-break|pointer-events|mix-blend-mode|background-blend-mode|isolation|(backdrop-)?filter|mask-(origin|clip|composite|mode)|appearance|line-clamp|clip-path|container(-name|-type)?|white-space(-collapse)?|text-(orientation|wrap(-mode|-style)?|align(-last)?|justify|indent|transform|decoration.*|underline-(offset|position)|emphasis.*|shadow)|tab-size|line-break|hyphens|hyphenate-character|contain(-intrinsic-(width|height|size))?|column-(count|width|fill|span|rule-.*)|break-(before|after|inside)|orphans|widows|scroll-(behavior|(margin|padding).*)|perspective(-origin)?|backface-visibility|transform-(style|box)|scrollbar-.*|caret-color|image-orientation|user-select|resize|content-visibility|text-box-(trim|edge))$/;
+const CHECKED = /^(font-(kerning|feature-settings|variation-settings|optical-sizing|variant(-.*)?|stretch|size-adjust|language-override|palette|synthesis(-.*)?)|grid(-(area|auto-|column|row|template).*)?|transform|transform-origin|translate|rotate|scale|aspect-ratio|object-fit|text-overflow|overflow-clip-margin|overflow-wrap|word-break|pointer-events|mix-blend-mode|background-blend-mode|isolation|(backdrop-)?filter|mask-(origin|clip|composite|mode)|appearance|line-clamp|clip-path|container(-name|-type)?|white-space(-collapse)?|text-(orientation|wrap(-mode|-style)?|align(-last)?|justify|indent|transform|decoration.*|underline-(offset|position)|emphasis.*|shadow)|tab-size|line-break|hyphens|hyphenate-character|contain(-intrinsic-(width|height|size))?|column-(count|width|fill|span|rule-.*)|break-(before|after|inside)|orphans|widows|scroll-(behavior|(margin|padding).*)|perspective(-origin)?|backface-visibility|transform-(style|box)|scrollbar-.*|caret-color|image-orientation|user-select|resize|content-visibility|text-box-(trim|edge)|border-image-(slice|width|outset|repeat)|outline-(color|offset|style)|accent-color|field-sizing|baseline-source)$/;
 const ALIGNED = /^(align|justify)-(content|items|self)$/;
 const WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
 const ALIASES = { "grid-gap": "gap", "grid-row-gap": "row-gap",
@@ -930,6 +935,49 @@ function joinMask(v) {
 	return out.join(", ");
 }
 
+const BORDER_IMAGE = ["none", "100%", "1", "0", "stretch"];
+
+/** Split border-image into its longhands, null if it is wrong. */
+function splitBorderImage(value) {
+	const at = splitOutside(value, "/"), repeat = [];
+	const v = [...BORDER_IMAGE];
+	if (at.length > 3)
+		return null;
+	for (let i = 0; i < at.length; i++) {
+		const sides = [];
+		for (const w of words(at[i]))
+			if (/^(stretch|repeat|round|space)$/i.test(w))
+				repeat.push(w);
+			else if (/^none$|^url\(|gradient\(|^image-set\(/i.test(w))
+				v[0] = plainValue("background-image", w);
+			else
+				sides.push(w);
+		if (sides.length > 0)
+			v[i + 1] = $.checkValue(["border-image-slice",
+				"border-image-width", "border-image-outset"][i],
+				sides.join(" ")) ?? null;
+	}
+	if (repeat.length > 0)
+		v[4] = $.checkValue("border-image-repeat", repeat.join(" ")) ??
+			null;
+	return v.includes(null) ? null : v;
+}
+
+/** Write border-image from its longhands, without what is usual. */
+function joinBorderImage(v) {
+	const usual = BORDER_IMAGE.map((x, i) => v[i] === x);
+	const out = usual[0] ? [] : [v[0]];
+	if (!usual[1] || !usual[2] || !usual[3])
+		out.push(v[1]);
+	if (!usual[2] || !usual[3])
+		out.push("/", usual[2] ? "" : v[2]);
+	if (!usual[3])
+		out.push("/", v[3]);
+	if (!usual[4])
+		out.push(v[4]);
+	return out.filter(x => x !== "").join(" ") || "none";
+}
+
 /** Split a shorthand into the values of its parts, or null if it is wrong. */
 function splitParts(name, value) {
 	const parts = PARTS[name];
@@ -937,8 +985,11 @@ function splitParts(name, value) {
 	const w = words(value);
 	if (name === "border") {
 		const l = splitLine(value);
-		return l && [...LINE.flatMap(k => Array(4).fill(l[k])), "none"];
+		return l && [...LINE.flatMap(k => Array(4).fill(l[k])),
+			...BORDER_IMAGE];
 	}
+	if (name === "border-image")
+		return splitBorderImage(value);
 	if (name === "border-radius") {
 		const [x, y, more] = splitOutside(value, "/")
 			.map(v => fourSides(words(v)));
@@ -1171,11 +1222,13 @@ function joinParts(name, v) {
 			.join(" ");
 	}
 	if (name === "border") {
-		if (v[12] !== "none" || ![0, 4, 8].every(i =>
+		if (joinBorderImage(v.slice(12)) !== "none" || ![0, 4, 8].every(i =>
 				same(v.slice(i, i + 4))))
 			return "";
 		return joinLine({ width: v[0], style: v[4], color: v[8] });
 	}
+	if (name === "border-image")
+		return joinBorderImage(v);
 	if (/^border-(inline|block)$/.test(name))
 		return [0, 1, 2].every(i => v[i] === v[i + 3]) ? joinLine({
 			width: v[0], style: v[1], color: v[2] }) : "";

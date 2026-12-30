@@ -626,6 +626,10 @@ function rangeRects(range) {
 	const out = [];
 	const text = (n, i, j) => {
 		const r = $.textRects(n, i, j);
+		const p = n.parentNode;
+		if (r.length === 0 && i === 0 && j === n.length && j > 0 &&
+				p?.localName === "text" && p.namespaceURI === SVG_NS)
+			out.push(p.getBoundingClientRect());
 		for (let k = 0; k < r.length; k += 4)
 			out.push(new DOMRect(r[k], r[k + 1], r[k + 2],
 				r[k + 3]));
@@ -983,6 +987,13 @@ class IntersectionObserverEntry {
 	get target() { return this.#v.target; }
 }
 
+/** Get the svg element with a box that an element is drawn in. */
+function outerDrawing(e) {
+	while ($.rect(e) === null)
+		e = e.parentElement;
+	return e;
+}
+
 /** Make a rectangle from its sides. */
 function sidesRect(s) {
 	return new DOMRectReadOnly(s[0], s[1], s[2] - s[0], s[3] - s[1]);
@@ -998,8 +1009,8 @@ class IntersectionObserver extends BoxObserver {
 			throw new TypeError("The callback is not a function");
 		const { root = null, rootMargin = "0px", scrollMargin = "0px",
 			threshold = 0 } = options ?? {};
-		if (root !== null && !(root instanceof Element) &&
-				!(root instanceof Document))
+		if (root !== null && !($.isNode(root) && (root.nodeType === 1 ||
+				root.nodeType === 9)))
 			throw new TypeError("The root is not an element");
 		const steps = (typeof threshold === "object" ?
 			[...threshold] : [threshold]).map(Number);
@@ -1015,15 +1026,37 @@ class IntersectionObserver extends BoxObserver {
 		this.#thresholds = Object.freeze(steps.length === 0 ? [0] :
 			steps.sort((a, b) => a - b));
 	}
+	observe(target) {
+		if (!$.isNode(target) || target.nodeType !== 1)
+			throw new TypeError("The target is not an element");
+		super.observe(target);
+	}
 	get root() { return this.#root; }
 	get rootMargin() { return marginText(this.#margin); }
 	get scrollMargin() { return marginText(this.#scrollMargin); }
 	get thresholds() { return this.#thresholds; }
+	/** Make the entry of an element that is nowhere. */
+	static #gone(target) {
+		const none = sidesRect([0, 0, 0, 0]);
+		return new IntersectionObserverEntry({ time: now(), target,
+			isIntersecting: false, intersectionRatio: 0,
+			rootBounds: none, boundingClientRect: none,
+			intersectionRect: none });
+	}
 	/** Find how much of an element is in the view. */
 	#look(target) {
-		const own = this.#root instanceof Element ? this.#root : null;
-		const v = $.seen(target, own);
-		const box = v.slice(1, 5), clip = v.slice(5, 9);
+		const own = this.#root !== null && this.#root.nodeType === 1 ?
+			this.#root : null;
+		const drawn = $.rect(target) === null ? svgBounds(target) :
+			null;
+		const v = $.seen(drawn === null ? target :
+			outerDrawing(target), own, this.#scrollMargin.map(m =>
+			m.n), this.#scrollMargin.map(m => m.unit === "%"));
+		if (v[0] === 0 && !target.isConnected)
+			return [0, () => IntersectionObserver.#gone(target)];
+		const box = drawn === null ? v.slice(1, 5) : [drawn[0],
+			drawn[1], drawn[0] + drawn[2], drawn[1] + drawn[3]];
+		const clip = v.slice(5, 9);
 		const size = $.windowSize();
 		const view = own ? v.slice(9, 13) : [0, 0, size[0], size[1]];
 		const w = view[2] - view[0], h = view[3] - view[1];

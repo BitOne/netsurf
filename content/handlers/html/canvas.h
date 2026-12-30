@@ -37,6 +37,7 @@ enum canvas_operator {
 	CANVAS_LIGHTER,
 	CANVAS_COPY,
 	CANVAS_XOR,
+	CANVAS_CLEAR,
 	CANVAS_BLEND	/**< the first blend mode, the others follow */
 };
 

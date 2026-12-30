@@ -3,7 +3,7 @@
 const CANVAS_MADE = Symbol();
 const CANVAS_OPERATORS = ("source-over source-in source-out source-atop " +
 	"destination-over destination-in destination-out destination-atop " +
-	"lighter copy xor multiply screen overlay darken lighten color-dodge " +
+	"lighter copy xor clear multiply screen overlay darken lighten color-dodge " +
 	"color-burn hard-light soft-light difference exclusion hue " +
 	"saturation color luminosity").split(" ");
 const CANVAS_ERASE = 6;
@@ -498,9 +498,9 @@ function canvasColour(text, element) {
 	const known = canvasColours.get(text);
 	if (known !== undefined)
 		return known;
-	const c = $.canvasColour(text.trim());
+	const c = $.canvasColour(closedText(text.trim()));
 	if (c === -2)
-		return $.canvasColour(element.isConnected ?
+		return $.canvasColour(element !== null && element.isConnected ?
 			getComputedStyle(element).color : "black");
 	if (canvasColours.size > 500)
 		canvasColours.clear();
@@ -508,6 +508,20 @@ function canvasColour(text, element) {
 	return c;
 }
 const canvasColours = new Map();
+
+/**
+ * Prepare a colour: close brackets that are left open, shorten numbers that
+ * are too long and refuse a point without digits after it.
+ */
+function closedText(text) {
+	if (!text.includes("("))
+		return text;
+	if (/\d\.(?!\d)/.test(text))
+		return "";
+	const open = text.split("(").length - text.split(")").length;
+	return text.replace(/\d{30,}/g, "99999999") +
+		")".repeat(Math.max(0, open));
+}
 
 /** Write a colour like scripts expect it. */
 function canvasColourText(c) {
@@ -536,7 +550,7 @@ class CanvasGradient {
 		offset = +offset;
 		if (offset < 0 || offset > 1)
 			throw domError(1);
-		const c = canvasColour(String(colour), this.#data.element);
+		const c = canvasColour(String(colour), null);
 		if (c === -1)
 			throw domError(12);
 		const stops = this.#data.stops;
@@ -693,6 +707,10 @@ function drawable(o) {
 	if (e instanceof HTMLImageElement || (e instanceof Element &&
 			e.localName === "image" && e.namespaceURI ===
 			"http://www.w3.org/2000/svg")) {
+		if (e.localName === "img" && !e.hasAttribute("src") &&
+				!e.hasAttribute("srcset") && e.parentNode
+				?.localName !== "picture")
+			return null;
 		const [state, w, h, closed] = $.picture(e);
 		if (state === 3)
 			throw domError(11);
@@ -704,6 +722,9 @@ function drawable(o) {
 	throw new TypeError("This cannot be drawn");
 }
 
+/** A number and its unit. */
+const LENGTH_PARTS = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-z%]+)$/i;
+
 /** Read a font. Returns null if it is wrong. */
 function canvasFont(text, element) {
 	const probe = document.createElement("span").style;
@@ -712,7 +733,7 @@ function canvasFont(text, element) {
 	if (size === "" || /^(inherit|initial|unset|revert|revert-layer)$/i
 			.test(text.trim()) || text.includes("var("))
 		return null;
-	const part = /^([-+.\de]+)([a-z%]+)$/i.exec(size);
+	const part = LENGTH_PARTS.exec(size);
 	const around = () => element.isConnected ? parseFloat(
 		getComputedStyle(element).fontSize) : 10;
 	let px = CANVAS_SIZES[size];
@@ -745,7 +766,9 @@ function canvasFont(text, element) {
 	const style = probe.fontStyle;
 	const families = probe.fontFamily.match(
 		/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,]+/g) ?? [];
-	const names = families.map(s => s.trim()).filter(s => s !== "");
+	const names = families.map(s => s.trim()).filter(s => s !== "")
+		.map(s => /^(serif|sans-serif|monospace|cursive|fantasy)$/i
+		.test(s) ? s.toLowerCase() : s);
 	const caps = probe.fontVariantCaps;
 	return {
 		size: px, weight,
@@ -924,6 +947,14 @@ class CanvasPainter {
 		}
 		if (sw === 0 || sh === 0 || flatInverse(this.s.m) === null)
 			return;
+		if (w < 0) {
+			x += w;
+			w = -w;
+		}
+		if (h < 0) {
+			y += h;
+			h = -h;
+		}
 		const kx = w / sw, ky = h / sh;
 		const left = Math.max(sx, 0), top = Math.max(sy, 0);
 		const right = Math.min(sx + sw, source.w);
@@ -972,8 +1003,10 @@ class CanvasPainter {
 	textArguments(text) {
 		const f = this.font(), s = this.s;
 		const space = v => {
-			const p = /^([-+.\de]+)([a-z]+)$/.exec(v);
-			return p[1] * (LENGTHS[p[2]] ?? f.size);
+			const p = LENGTH_PARTS.exec(v);
+			return p[1] * (LENGTHS[p[2]] ?? f.size *
+				({ ex: 0.5, ch: 0.5, cap: 0.7, lh: 1.2 }[p[2]] ??
+				1));
 		};
 		return [this.element, f.families, f.size, f.weight, f.slant,
 			space(s.letterSpacing), space(s.wordSpacing),
@@ -1123,7 +1156,7 @@ const numberIf = (name, ok) => ({
 const spaceOf = name => ({
 	get() { return contextOf(this).s[name]; },
 	set(v) {
-		const p = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px|in|cm|mm|q|pt|pc|em|rem|ex|ch)\s*$/i
+		const p = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px|in|cm|mm|q|pt|pc|em|rem|ex|ch|ic|cap|lh)\s*$/i
 			.exec(String(v));
 		if (p !== null)
 			contextOf(this).s[name] = +p[1] + p[2].toLowerCase();
@@ -1407,8 +1440,8 @@ const CONTEXT = {
 			throw domError(12);
 		if (from === null)
 			return null;
-		const e = from.e instanceof HTMLCanvasElement && !from.own ?
-			copyCanvas(from) : from.e;
+		const e = !from.own && (from.e instanceof HTMLCanvasElement ||
+			from.w * from.h < 1 << 18) ? copyCanvas(from) : from.e;
 		return new CanvasPattern(CANVAS_MADE, { e, w: from.w,
 			h: from.h, edges, m: FLAT, tainted: from.tainted });
 	},
@@ -1443,6 +1476,7 @@ const CONTEXT = {
 		return contextOf(this).measure(text);
 	},
 	createImageData(a, b, settings) {
+		contextOf(this);
 		if (a instanceof ImageData)
 			return new ImageData(a.width, a.height);
 		if (arguments.length < 2)
@@ -1526,7 +1560,22 @@ pathOf = o => {
 	return path !== null ? { path, m: FLAT } : contextOf(o);
 };
 extend(CanvasRenderingContext2D, {
-	drawFocusIfNeeded() {}
+	drawFocusIfNeeded(...v) {
+		const element = v.pop(), c = contextOf(this);
+		const path = v.length > 0 ? path2DData(v[0]) : null;
+		if (!(element instanceof Element) || (v.length > 0 && path ===
+				null))
+			throw new TypeError("An element is needed");
+		if (document.activeElement !== element ||
+				!c.canvas.contains(element))
+			return;
+		const before = c.s;
+		c.s = { ...before, width: 2, cap: 0, join: 1, dash: [],
+			dashNumbers: NO_DASH, strokePaint: null,
+			strokeColour: 0xffe08020, shadow: 0, alpha: 1 };
+		c.strokePath(path);
+		c.s = before;
+	}
 });
 
 class ImageBitmapRenderingContext {
@@ -1759,7 +1808,9 @@ async function createImageBitmap(image, ...v) {
 	return new ImageBitmap(CANVAS_MADE, e);
 }
 
-tag(HTMLCanvasElement);
+tag(HTMLCanvasElement, Path2D, CanvasGradient, CanvasPattern, TextMetrics,
+	ImageData, CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D,
+	ImageBitmapRenderingContext, ImageBitmap, OffscreenCanvas);
 expose({ HTMLCanvasElement, Path2D, CanvasGradient, CanvasPattern, TextMetrics,
 	ImageData, CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D,
 	ImageBitmapRenderingContext, ImageBitmap, OffscreenCanvas,

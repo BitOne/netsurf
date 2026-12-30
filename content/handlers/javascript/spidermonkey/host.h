@@ -54,7 +54,11 @@ struct host_node *host_shadow_host(struct host_node *n);
 struct host_node *host_slot(struct host_node *n);
 
 /** Make a fragment the shadow root of an element. */
-void host_set_shadow(struct host_node *n, struct host_node *root);
+void host_set_shadow(struct host_node *n, struct host_node *root,
+		unsigned int kind);
+
+/** Give a node its slot in a shadow root with manual slots. */
+void host_assign_slot(struct host_node *n, struct host_node *slot);
 
 struct host_node *host_first(struct host_node *n);
 struct host_node *host_last(struct host_node *n);
@@ -221,8 +225,9 @@ int host_hits(struct html_content *c, int x, int y, struct host_node **out,
  *              boxes between it and the view leave, and of the root
  * \return 0 without a box, 1 if the root does not hold it, 2 if it does
  */
-int host_seen(struct host_node *n, struct host_node *root, double out[12]);
-#define HOST_ANIMATION_NUMBERS 10
+int host_seen(struct host_node *n, struct host_node *root,
+		const double margin[8], double out[12]);
+#define HOST_ANIMATION_NUMBERS 11
 
 /** What scripts get to know about an animation */
 struct host_animation {
@@ -235,6 +240,8 @@ struct host_animation {
 	double iteration;
 	const char *easing;
 	const double *numbers;
+	bool waiting; /**< starts with the first layout */
+	int order; /**< place among those of an element */
 };
 
 /** Get the time of the animations of a document. */
@@ -248,9 +255,10 @@ int host_animation_new(struct host_node *doc, struct host_node *n, int pseudo,
 bool host_animation_get(struct host_node *doc, int id,
 		struct host_animation *out);
 
-/** Change an animation. The easing and the keyframes may be NULL. */
+/** Change an animation. The easing and the keyframes may be NULL. If it was
+ * played or paused, the styles do not do that any more. */
 bool host_animation_set(struct host_node *doc, int id, const double *numbers,
-		const char *easing, const char *frames);
+		const char *easing, const char *frames, bool played);
 
 /** End an animation. */
 void host_animation_cancel(struct host_node *doc, int id);
@@ -365,6 +373,9 @@ void host_set_sheet(struct host_node *n, const char *css, size_t length);
 
 /** Get the number of the last load of an element's style sheet, or 0. */
 unsigned int host_sheet_serial(struct host_node *n);
+
+/** Note that a script enabled a link to a style sheet. */
+void host_enable_link(struct host_node *n);
 
 /** Get the source of a style sheet or of a sheet that it imports, or NULL. */
 const char *host_sheet_text(struct host_node *n, const unsigned int *path,

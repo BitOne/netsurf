@@ -127,6 +127,11 @@ bool html_css_events_waiting(struct html_content *c);
 /** Look again at a link element after a change of its attributes. */
 void html_css_update_link(struct html_content *htmlc, dom_node *node);
 
+/**
+ * Note that a script enabled a link, so an alternate sheet is used.
+ */
+void html_css_enable_link(struct html_content *htmlc, dom_node *node);
+
 /** Get the number of the last load of an element's sheet, or 0. */
 unsigned int html_css_sheet_serial(struct html_content *c, dom_node *node);
 

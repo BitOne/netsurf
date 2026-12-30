@@ -190,13 +190,13 @@ static bool is_round_scroller(const struct box *b)
 			html_paint_has_shape(b);
 }
 
-/** Get how far the shadows and the text of a box hang out of it. */
+/** Get how far the shadows, the frame and the text of a box hang out of it. */
 static int own_reach(const html_content *c, struct box *b)
 {
 	int shadow = html_paint_shadow_reach(c, b);
 	int text = html_text_reach(c, b->style);
 
-	return max(shadow, text);
+	return max(max(shadow, text), html_paint_frame_reach(c, b));
 }
 
 /* exported function documented in html/layers.h */

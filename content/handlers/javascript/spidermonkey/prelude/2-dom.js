@@ -217,12 +217,33 @@ function copyTemplates(from, to) {
 	}
 }
 
+/** Give copies of elements a copy of their shadow root. */
+function copyShadows(from, to, deep) {
+	const list = deep ? [...$.queryAll(from, "*")] : [];
+	const copies = deep ? [...$.queryAll(to, "*")] : [];
+	if (from.nodeType === 1) {
+		list.push(from);
+		copies.push(to);
+	}
+	for (let i = 0; i < list.length; i++) {
+		const root = $.shadow(list[i]);
+		if (root === null || !root.clonable)
+			continue;
+		const copy = makeShadow(copies[i], root);
+		$.data(copy).declared = $.data(root).declared;
+		for (const n of $.children(root, false))
+			copy.appendChild(n.cloneNode(true));
+	}
+}
+
 const cloneNative = Node.prototype.cloneNode;
 extend(Node, {
 	cloneNode(deep) {
 		const copy = cloneNative.call(this, !!deep);
 		if (deep && templatesUsed)
 			copyTemplates(this, copy);
+		if (clonableUsed && (this.nodeType === 1 || deep))
+			copyShadows(this, copy, deep);
 		if (this.nodeType === 9 && $.data(this).xml)
 			makeXML(copy, this.contentType);
 		if (customWatch)
@@ -560,10 +581,11 @@ $.members(DocumentFragment.prototype, "p");
 extend(DocumentFragment, PARENT);
 
 class ShadowRoot extends DocumentFragment {
+	constructor() { illegal(); }
 	get host() { return $.host(this); }
 	get mode() { return $.data(this).mode; }
 	get delegatesFocus() { return !!$.data(this).delegatesFocus; }
-	get slotAssignment() { return "named"; }
+	get slotAssignment() { return $.data(this).manual ? "manual" : "named"; }
 	get clonable() { return !!$.data(this).clonable; }
 	get serializable() { return !!$.data(this).serializable; }
 	get innerHTML() {
@@ -579,7 +601,7 @@ class ShadowRoot extends DocumentFragment {
 		this.innerHTML = v;
 		declaredShadows(this);
 	}
-	getHTML() { return this.innerHTML; }
+	getHTML(options) { return shadowHTML(this, options); }
 	get activeElement() {
 		const focus = $.data(this.ownerDocument).focus;
 		const e = focus && focus.isConnected ? retarget(focus, this) :
@@ -604,12 +626,21 @@ class ShadowRoot extends DocumentFragment {
 /** Elements of HTML that can have a shadow root. */
 const SHADOW_HOSTS = / (article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span) /;
 
+let clonableUsed = false;
+
 /** Give an element a shadow root. */
 function makeShadow(host, init) {
 	if (init === null || typeof init !== "object" || (init.mode !==
 			"open" && init.mode !== "closed"))
 		throw new TypeError("The mode is open or closed");
+	const manual = init.slotAssignment ?? "named";
+	if (manual !== "manual" && manual !== "named")
+		throw new TypeError("Slots are named or manual");
 	const name = host.localName;
+	const custom = customByName.get(name) ??
+		customByName.get(host.getAttribute("is"));
+	if (custom !== undefined && custom.shadowless)
+		throw domError(9);
 	if (host.namespaceURI !== HTML_NS || (!SHADOW_HOSTS.test(" " + name +
 			" ") && !/^[a-z][^A-Z]*-/.test(name)) ||
 			$.shadow(host) !== null)
@@ -617,11 +648,14 @@ function makeShadow(host, init) {
 	const root = create(host.ownerDocument, "f");
 	const d = $.data(root);
 	d.mode = init.mode;
-	d.delegatesFocus = init.delegatesFocus;
-	d.clonable = init.clonable;
-	d.serializable = init.serializable;
+	d.delegatesFocus = !!init.delegatesFocus;
+	d.clonable = !!init.clonable;
+	d.serializable = !!init.serializable;
+	clonableUsed ||= d.clonable;
 	Object.setPrototypeOf(root, ShadowRoot.prototype);
-	$.attachShadow(host, root);
+	d.manual = manual === "manual";
+	$.attachShadow(host, root, (d.manual ? 1 : 0) |
+		(d.delegatesFocus ? 2 : 0));
 	if (!shadowUsed) {
 		shadowUsed = true;
 		updateWatch();
@@ -641,7 +675,10 @@ function declaredShadows(root) {
 			shadow = host.nodeType === 1 ? makeShadow(host, { mode,
 				delegatesFocus: t.hasAttribute(
 				"shadowrootdelegatesfocus"), clonable: t
-				.hasAttribute("shadowrootclonable") }) : null;
+				.hasAttribute("shadowrootclonable"),
+				serializable: t.hasAttribute(
+				"shadowrootserializable"), slotAssignment:
+				t.shadowRootSlotAssignment }) : null;
 		} catch (error) {
 			continue;
 		}
@@ -694,10 +731,45 @@ function slotsChanged(kind, target, node, old) {
 	}
 }
 
+/** Give a slot its nodes in a shadow root where scripts do that. */
+function assignSlot(slot, nodes) {
+	for (const n of nodes)
+		if (!$.isNode(n) || (n.nodeType !== 1 && n.nodeType !== 3))
+			throw new TypeError("Only elements and texts have a slot");
+	const list = [...new Set(nodes)], d = $.data(slot);
+	const before = shownIn(slot, false), touched = new Map();
+	for (const n of list) {
+		const old = $.data(n).inSlot;
+		if (old && old !== slot) {
+			if (!touched.has(old))
+				touched.set(old, shownIn(old, false).length);
+			$.data(old).manual = $.data(old).manual.filter(x =>
+				x !== n);
+		}
+	}
+	for (const n of d.manual ?? [])
+		if (!list.includes(n)) {
+			$.data(n).inSlot = null;
+			$.assignSlot(n, null);
+		}
+	d.manual = list;
+	for (const n of list) {
+		$.data(n).inSlot = slot;
+		$.assignSlot(n, slot);
+	}
+	for (const [old, count] of touched)
+		if (shownIn(old, false).length !== count)
+			tellSlot(old);
+	const now = shownIn(slot, false);
+	if (now.length !== before.length || now.some((n, i) => n !== before[i]))
+		tellSlot(slot);
+}
+
 /** Get the nodes that a slot shows. */
 function shownIn(slot, flat) {
-	const host = $.host(slot.getRootNode());
-	let list = host === null ? [] : $.children(host, false).filter(n =>
+	const root = slot.getRootNode(), host = $.host(root);
+	let list = host === null ? [] : ($.data(root).manual ?
+		$.data(slot).manual ?? [] : $.children(host, false)).filter(n =>
 		$.slot(n) === slot);
 	if (!flat)
 		return list;
@@ -900,6 +972,8 @@ function serialize(n, xml, out) {
 		out.push(">");
 		if (!xml && VOID.has(name))
 			return;
+		if (shadowsShown !== null)
+			serializeShadow(n, out);
 		serializeChildren(n, xml, out);
 		out.push("</", name, ">");
 		return;
@@ -927,6 +1001,40 @@ function serialize(n, xml, out) {
 	default:
 		serializeChildren(n, xml, out);
 	}
+}
+
+/** Write what is in a node as markup, with the shadow roots asked for. */
+function shadowHTML(n, options) {
+	const { serializableShadowRoots = false, shadowRoots = [] } =
+		options ?? {};
+	const out = [], before = shadowsShown;
+	shadowsShown = { all: !!serializableShadowRoots,
+		some: [...shadowRoots] };
+	try {
+		if (n.nodeType === 1)
+			serializeShadow(n, out);
+		serializeChildren(n, !isHTML(n.ownerDocument), out);
+	} finally {
+		shadowsShown = before;
+	}
+	return out.join("");
+}
+let shadowsShown = null;
+
+/** Write the shadow root of an element as a template, if it was asked for. */
+function serializeShadow(e, out) {
+	const root = $.shadow(e);
+	if (root === null || !(shadowsShown.some.includes(root) ||
+			(shadowsShown.all && root.serializable)))
+		return;
+	out.push('<template shadowrootmode="', root.mode, '"',
+		root.delegatesFocus ? ' shadowrootdelegatesfocus=""' : "",
+		root.serializable ? ' shadowrootserializable=""' : "",
+		root.clonable ? ' shadowrootclonable=""' : "",
+		$.data(root).manual ? ' shadowrootslotassignment="manual"' : "",
+		">");
+	serializeChildren(root, false, out);
+	out.push("</template>");
 }
 
 /** Write the children of a node as markup. */
@@ -1066,7 +1174,7 @@ class Element extends Node {
 		this.innerHTML = v;
 		declaredShadows(this);
 	}
-	getHTML() { return this.innerHTML; }
+	getHTML(options) { return shadowHTML(this, options); }
 	insertAdjacentHTML(where, markup) {
 		const inside = /^(afterbegin|beforeend)$/i.test(where);
 		this.insertAdjacent(where, parseFragment(inside ? this :
@@ -1122,7 +1230,7 @@ class Element extends Node {
 				how.container === "nearest", how);
 	}
 	getBoundingClientRect() {
-		const r = $.bounds(this);
+		const r = $.bounds(this) ?? svgBounds(this);
 		return r === null ? new DOMRect(0, 0, 0, 0) :
 			new DOMRect(r[0], r[1], r[2], r[3]);
 	}
@@ -1929,7 +2037,8 @@ class CustomElementRegistry {
 			throw domError(9);
 		const definition = { name, Class, base: options &&
 			options.extends, observed: Class.observedAttributes ?
-			[...Class.observedAttributes] : [] };
+			[...Class.observedAttributes] : [], shadowless:
+			[...Class.disabledFeatures ?? []].includes("shadow") };
 		customByName.set(name, definition);
 		customByClass.set(Class, definition);
 		customWatch = true;
@@ -2206,8 +2315,7 @@ class Document extends Node {
 			mouseevent: MouseEvent, mouseevents: MouseEvent,
 			keyboardevent: KeyboardEvent, focusevent: FocusEvent,
 			customevent: CustomEvent, messageevent: MessageEvent,
-			mutationevent: MutationEvent, mutationevents:
-			MutationEvent, hashchangeevent: HashChangeEvent,
+			hashchangeevent: HashChangeEvent,
 			compositionevent: CompositionEvent, touchevent:
 			TouchEvent, storageevent: StorageEvent, textevent:
 			CompositionEvent }[String(name).toLowerCase()];
@@ -2232,6 +2340,8 @@ class Document extends Node {
 	adoptNode(node) {
 		if (node.nodeType === 9)
 			throw domError(9);
+		if ($.host(node) !== null)
+			throw domError(3);
 		if (node.parentNode !== null)
 			node.parentNode.removeChild(node);
 		if (node.ownerDocument !== this) {
@@ -2286,6 +2396,32 @@ class Document extends Node {
 		r.setStart(...place);
 		r.collapse(true);
 		return r;
+	}
+	caretPositionFromPoint(x, y, options) {
+		if (arguments.length < 2 || !Number.isFinite(+x) ||
+				!Number.isFinite(+y))
+			throw new TypeError("Two numbers are needed");
+		const roots = [...options?.shadowRoots ?? []];
+		let e = this.elementFromPoint(x, y);
+		if (e === null)
+			return null;
+		for (let root; (root = $.shadow(e)) !== null &&
+				roots.includes(root);) {
+			const inner = root.elementFromPoint(x, y);
+			if (inner === null || inner === e)
+				break;
+			e = inner;
+		}
+		if (/^(input|textarea)$/.test(e.localName))
+			return new CaretPosition(STATE, e, caretInField(e, x, y));
+		let [n, at] = placeAt(e, x, y);
+		for (let root; $.host(root = n.getRootNode()) !== null &&
+				!roots.includes(root);) {
+			const host = $.host(root);
+			n = host.parentNode;
+			at = indexOf(host);
+		}
+		return new CaretPosition(STATE, n, at);
 	}
 	exitFullscreen() { return Promise.resolve(); }
 	hasStorageAccess() { return Promise.resolve(true); }

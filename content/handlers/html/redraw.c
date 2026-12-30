@@ -2351,7 +2351,7 @@ static bool clips_content(const struct box *box)
 			CSS_OVERFLOW_VISIBLE && box->parent != NULL);
 }
 
-/** A background that is only seen where there is text. */
+/** A background that is only seen where there is text or a border. */
 struct text_background {
 	const html_content *html;
 	struct html_paint *paint;
@@ -2363,7 +2363,7 @@ struct text_background {
 	colour *back;
 };
 
-/** Paint a background that is only seen in the text. */
+/** Paint a background that is only seen in the text or the border. */
 static bool redraw_text_background(void *pw, const struct rect *area)
 {
 	struct text_background *t = pw;
@@ -2371,7 +2371,7 @@ static bool redraw_text_background(void *pw, const struct rect *area)
 	return html_paint_background(t->paint, t->source, area, t->back);
 }
 
-/** Paint the text over a background in black. */
+/** Paint the text or the border over a background in black. */
 static bool redraw_text_mask(void *pw, const struct rect *area)
 {
 	struct text_background *t = pw;
@@ -2381,6 +2381,10 @@ static bool redraw_text_mask(void *pw, const struct rect *area)
 	struct box *b;
 	bool ok = true;
 
+	if (html_paint_is_in_border(t->source))
+		ok = html_paint_border_shape(t->paint, area);
+	if (html_paint_is_in_text(t->source) == false)
+		return ok;
 	text_only = true;
 	under_layer = NULL;
 	for (b = t->first; b != NULL && b != t->end && ok; b = b->next)
@@ -2415,7 +2419,8 @@ static bool redraw_background(const html_content *html,
 	colour old = *back;
 	bool ok;
 
-	if (html_paint_is_in_text(source) == false)
+	if (html_paint_is_in_text(source) == false &&
+			html_paint_is_in_border(source) == false)
 		return html_paint_background(paint, source, clip, back);
 	if (box->type == BOX_INLINE) {
 		t.first = box->next;
@@ -2500,7 +2505,10 @@ static bool redraw_inline_part(const html_content *html, struct box *box,
 				&html->unit_len_ctx, ctx);
 	if (shape)
 		ok = html_paint_inner_shadow(&paint, r) && ok;
-	if (shape && paint.rounded) {
+	if (shape && paint.framed) {
+		ok = html_paint_end(&paint, r) && ok;
+		ok = html_paint_border_picture(&paint, r) && ok;
+	} else if (shape && paint.rounded) {
 		html_paint_border_parts(&paint, r, part);
 		for (i = 0; i < 3; i++)
 			if (part[i].x0 < part[i].x1)
@@ -2997,6 +3005,7 @@ static bool draw_phase(const html_content *html, struct box *box,
 
 	/* borders for block level content and replaced inlines */
 	if (paint_box && framed == false && box->style &&
+	    (paint == NULL || paint->framed == false) &&
 	    box->type != BOX_TEXT &&
 	    box->type != BOX_INLINE_END &&
 	    (box->type != BOX_INLINE || box->object ||
@@ -3030,6 +3039,10 @@ static bool draw_phase(const html_content *html, struct box *box,
 	}
 	if (paint != NULL && paint_box && clips_content(box) == false)
 		if (!html_paint_end(paint, &r) ||
+				ctx->plot->clip(ctx, &r) != NSERROR_OK)
+			return false;
+	if (paint != NULL && paint_box && paint->framed && framed == false)
+		if (!html_paint_border_picture(paint, &r) ||
 				ctx->plot->clip(ctx, &r) != NSERROR_OK)
 			return false;
 
@@ -3473,8 +3486,8 @@ static bool draw_phase(const html_content *html, struct box *box,
 	return ((!plot->group_end) || (ctx->plot->group_end(ctx) == NSERROR_OK));
 }
 
-/** Draw the part of a box and its children that belongs to the phase. */
-static bool redraw_phase(const html_content *html, struct box *box,
+/** Draw a box and its children, with its shape. */
+static bool redraw_shape(const html_content *html, struct box *box,
 		int x_parent, int y_parent,
 		const struct rect *clip, const float scale,
 		colour current_background_color,
@@ -3503,6 +3516,79 @@ static bool redraw_phase(const html_content *html, struct box *box,
 			current_background_color, ctx, &paint);
 	return html_paint_end(&paint, clip) &&
 			ctx->plot->clip(ctx, clip) == NSERROR_OK && ok;
+}
+
+/** Draw the outline of a box, for an inline box one for each line. */
+static bool redraw_outline(const html_content *html, struct box *box,
+		int x_parent, int y_parent, const struct rect *clip,
+		float scale, const struct redraw_context *ctx)
+{
+	struct html_paint p;
+	struct rect line = { 0 }, part;
+	const struct box *b;
+	bool any = false, ok = true;
+
+	if (box->type == BOX_INLINE_END)
+		box = box->inline_end;
+	start_paint(&p, html, box, x_parent, y_parent, scale, ctx);
+	if (html_box_is_span(box) == false)
+		return html_paint_outline(&p, clip);
+	for (b = box; b != NULL && ok; b = b->next) {
+		int top = box->mode == 0 ? box->border[TOP].width +
+				(b == box ? 0 : box->padding[TOP]) :
+				b->border[TOP].width;
+		int bottom = box->mode == 0 ? box->border[BOTTOM].width +
+				box->height + box->padding[BOTTOM] +
+				(b == box ? box->padding[TOP] : 0) :
+				b->padding[TOP] + b->height +
+				b->padding[BOTTOM] + b->border[BOTTOM].width;
+
+		if (b->type == BOX_FLOAT_LEFT || b->type == BOX_FLOAT_RIGHT)
+			continue;
+		part.x0 = (x_parent + b->x - b->border[LEFT].width) * scale;
+		part.y0 = (y_parent + b->y - top) * scale;
+		part.x1 = (x_parent + b->x + b->padding[LEFT] + b->width +
+				b->padding[RIGHT] + b->border[RIGHT].width) *
+				scale;
+		part.y1 = (y_parent + b->y + bottom) * scale;
+		if (any && (b->flags & NEW_LINE)) {
+			p.edge = line;
+			ok = html_paint_outline(&p, clip);
+			any = false;
+		}
+		if (any)
+			join(&line, &part);
+		else
+			line = part;
+		any = true;
+		if (b == box->inline_end)
+			break;
+	}
+	p.edge = line;
+	return ok && html_paint_outline(&p, clip);
+}
+
+/** Draw the part of a box and its children that belongs to the phase. */
+static bool redraw_phase(const html_content *html, struct box *box,
+		int x_parent, int y_parent,
+		const struct rect *clip, const float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	if (redraw_shape(html, box, x_parent, y_parent, clip, scale,
+			current_background_color, ctx) == false)
+		return false;
+	if (phase != PAINT_INLINES || text_only || box->style == NULL ||
+			html_paint_has_outline(box) == false ||
+			box->type == BOX_TEXT || box->type == BOX_BR ||
+			(html_box_is_span(box) && box->inline_end != NULL) ||
+			(box->type == BOX_INLINE_END &&
+			box->inline_end == NULL) ||
+			css_computed_visibility(box->style) !=
+			CSS_VISIBILITY_VISIBLE)
+		return true;
+	return redraw_outline(html, box, x_parent, y_parent, clip, scale,
+			ctx) && ctx->plot->clip(ctx, clip) == NSERROR_OK;
 }
 
 /**

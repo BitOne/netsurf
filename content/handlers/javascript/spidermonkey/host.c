@@ -170,10 +170,23 @@ struct host_node *host_slot(struct host_node *n)
 	return H(dom_script_slot(N(n)));
 }
 
-void host_set_shadow(struct host_node *n, struct host_node *root)
+void host_assign_slot(struct host_node *n, struct host_node *slot)
 {
 	html_content *c = host_content(n);
 
+	dom_script_assign_slot(N(n), N(slot));
+	if (c != NULL) {
+		html_styles_changed(c, N(n));
+		html_dirty(c);
+	}
+}
+
+void host_set_shadow(struct host_node *n, struct host_node *root,
+		unsigned int kind)
+{
+	html_content *c = host_content(n);
+
+	dom_script_set_shadow_kind(N(root), kind);
 	dom_script_set_shadow(N(n), N(root));
 	if (c != NULL) {
 		html_styles_changed(c, N(n));
@@ -1230,12 +1243,13 @@ static bool inner_bounds(struct host_node *n, double out[4])
 	return true;
 }
 
-int host_seen(struct host_node *n, struct host_node *root, double out[12])
+int host_seen(struct host_node *n, struct host_node *root,
+		const double margin[8], double out[12])
 {
 	enum css_position_e pos, next;
 	struct dom_node *e;
 	struct box *b;
-	double in[4];
+	double in[4], frame[4], more, size;
 	int i, top = 0;
 
 	if (host_bounds(n, out) == false)
@@ -1271,9 +1285,20 @@ int host_seen(struct host_node *n, struct host_node *root, double out[12])
 			break;
 		}
 		if (e != NULL && is_cutter(b) && inner_bounds(H(e), in)) {
+			for (i = 0; i < 4; i++) {
+				size = i % 2 == 0 ? in[3] - in[1] :
+						in[2] - in[0];
+				more = margin[4 + i] != 0 ? size * margin[i] /
+						100 : margin[i];
+				if (box_overflow_x(b) == CSS_OVERFLOW_CLIP)
+					more = 0;
+				frame[(i + 1) % 4] = more;
+			}
 			for (i = 0; i < 2; i++) {
-				out[4 + i] = max(out[4 + i], in[i]);
-				out[6 + i] = min(out[6 + i], in[2 + i]);
+				out[4 + i] = max(out[4 + i], in[i] -
+						frame[i]);
+				out[6 + i] = min(out[6 + i], in[2 + i] +
+						frame[2 + i]);
 			}
 		}
 		pos = next;
@@ -1690,6 +1715,14 @@ unsigned int host_sheet_serial(struct host_node *n)
 	html_content *c = host_content(n);
 
 	return c == NULL ? 0 : html_css_sheet_serial(c, N(n));
+}
+
+void host_enable_link(struct host_node *n)
+{
+	html_content *c = host_content(n);
+
+	if (c != NULL)
+		html_css_enable_link(c, N(n));
 }
 
 const char *host_sheet_text(struct host_node *n, const unsigned int *path,
@@ -2523,7 +2556,8 @@ static struct host_animation describe(const struct html_animation_info *info)
 {
 	struct host_animation a = { info->id, info->kind, info->name,
 			H(info->node), info->pseudo, info->progress,
-			info->iteration, info->easing, info->numbers };
+			info->iteration, info->easing, info->numbers,
+			info->waiting, info->order };
 
 	return a;
 }
@@ -2540,10 +2574,10 @@ bool host_animation_get(struct host_node *doc, int id,
 }
 
 bool host_animation_set(struct host_node *doc, int id, const double *numbers,
-		const char *easing, const char *frames)
+		const char *easing, const char *frames, bool played)
 {
 	return html_animation_set(host_content(doc), id, numbers, easing,
-			frames);
+			frames, played);
 }
 
 void host_animation_cancel(struct host_node *doc, int id)

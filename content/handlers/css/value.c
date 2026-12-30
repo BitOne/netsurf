@@ -957,7 +957,14 @@ static const struct {
 	{ "resize", css_computed_resize, "none" },
 	{ "content-visibility", css_computed_content_visibility, "visible" },
 	{ "text-box-trim", css_computed_text_box_trim, "none" },
-	{ "text-box-edge", css_computed_text_box_edge, "auto" }
+	{ "text-box-edge", css_computed_text_box_edge, "auto" },
+	{ "field-sizing", css_computed_field_sizing, "fixed" },
+	{ "baseline-source", css_computed_baseline_source, "auto" },
+	{ "outline-offset", css_computed_outline_offset, "0px" },
+	{ "border-image-slice", css_computed_border_image_slice, "100%" },
+	{ "border-image-width", css_computed_border_image_width, "1" },
+	{ "border-image-outset", css_computed_border_image_outset, "0" },
+	{ "border-image-repeat", css_computed_border_image_repeat, "stretch" }
 };
 
 /** Write the scale property as up to three numbers. */
@@ -1331,6 +1338,13 @@ void css_value_dump(FILE *f, const css_computed_style *style,
 	dump_text(f, "container-type",
 			css_computed_container_type(style), "normal", style,
 			ctx);
+	if (css_computed_accent_color(style) == NULL)
+		fputs(" accent-color: auto", f);
+	else
+		dump_colour(f, "accent-color", css_computed_accent_color(style),
+				style);
+	dump_layers(f, "border-image-source",
+			css_computed_border_image_source(style), "none");
 	dump_layers(f, "mask-image", css_computed_mask_image(style), "none");
 	dump_layers(f, "mask-position", css_computed_mask_position(style), "0% 0%");
 	dump_layers(f, "mask-size", css_computed_mask_size(style), "auto");

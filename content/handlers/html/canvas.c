@@ -236,6 +236,8 @@ static uint32_t combine(enum canvas_operator op, uint32_t s, uint32_t d)
 		y[i] = (d >> i * 8 & 255) / 255.f;
 	}
 	switch (op) {
+	case CANVAS_CLEAR:
+		return 0;
 	case CANVAS_SOURCE_OVER:
 		return over(s, d);
 	case CANVAS_DESTINATION_OVER:
@@ -296,7 +298,8 @@ static bool reaches_all(enum canvas_operator op)
 {
 	return op == CANVAS_SOURCE_IN || op == CANVAS_SOURCE_OUT ||
 			op == CANVAS_DESTINATION_IN ||
-			op == CANVAS_DESTINATION_ATOP || op == CANVAS_COPY;
+			op == CANVAS_DESTINATION_ATOP || op == CANVAS_COPY ||
+			op == CANVAS_CLEAR;
 }
 
 /** Put a row of new pixels on the canvas. */

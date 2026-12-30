@@ -157,13 +157,51 @@ bool html_css_blocks_scripts(html_content *c)
 	return false;
 }
 
+/** Whether an element is a link to a sheet that is off unless the page asks
+ * for it. */
+static bool is_alternate(dom_node *node)
+{
+	dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	dom_string *rel = NULL;
+	bool alternate;
+
+	dom_html_element_get_tag_type(node, &tag);
+	if (tag != DOM_HTML_ELEMENT_TYPE_LINK)
+		return false;
+	dom_element_get_attribute(node, corestring_dom_rel, &rel);
+	alternate = rel != NULL && strcasestr(dom_string_data(rel),
+			"alternate") != NULL;
+	if (rel != NULL)
+		dom_string_unref(rel);
+	return alternate;
+}
+
+/** Whether a script took the attribute "disabled" away from a link. */
+static bool is_enabled(dom_node *node)
+{
+	void *enabled = NULL;
+
+	dom_node_get_user_data(node, corestring_dom_disabled, &enabled);
+	return enabled != NULL;
+}
+
+/* exported interface documented in html/css.h */
+void html_css_enable_link(html_content *c, dom_node *node)
+{
+	void *old;
+
+	dom_node_set_user_data(node, corestring_dom_disabled, node, NULL,
+			&old);
+	c->sheets_dirty = c->sheets_replaced = true;
+}
+
 /** Tell if scripts have to wait for the sheet of an element. */
 static bool sheet_blocks(dom_node *node)
 {
 	dom_string *media = NULL;
 	bool blocks;
 
-	if (html_runs_page_script())
+	if (html_runs_page_script() || is_alternate(node))
 		return false;
 	dom_element_get_attribute(node, corestring_dom_media, &media);
 	blocks = media == NULL || strcasecmp(dom_string_data(media),
@@ -763,10 +801,6 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
 			note_preload(htmlc, node);
 		dom_string_unref(rel);
 		return true;
-	} else if (strcasestr(dom_string_data(rel), "alternate") != NULL) {
-		/* Ignore alternate stylesheets */
-		dom_string_unref(rel);
-		return true;
 	}
 	dom_string_unref(rel);
 
@@ -1079,7 +1113,8 @@ static dom_string *preferred_title(html_content *c)
 
 	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
 		if (c->stylesheets[i].node == NULL ||
-				c->stylesheets[i].order == 0)
+				c->stylesheets[i].order == 0 ||
+				is_alternate(c->stylesheets[i].node))
 			continue;
 		title = sheet_title(c->stylesheets[i].node);
 		if (title != NULL)
@@ -1102,6 +1137,8 @@ static bool is_switched_off(dom_node *node, dom_string *preferred)
 	if (tag == DOM_HTML_ELEMENT_TYPE_LINK &&
 			has_attribute(node, corestring_dom_disabled))
 		return true;
+	if (is_alternate(node))
+		return is_enabled(node) == false;
 	title = sheet_title(node);
 	if (title == NULL)
 		return false;

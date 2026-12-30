@@ -37,11 +37,11 @@ const PROPERTIES = ("align-content align-items align-self all animation " +
 	"min-height min-width mix-blend-mode object-fit object-position " +
 	"opacity order orphans outline outline-color outline-offset " +
 	"outline-style outline-width overflow overflow-wrap overflow-x " +
-	"overflow-y paint-order padding padding-bottom padding-left padding-right " +
+	"overflow-block overflow-inline overflow-y paint-order padding padding-bottom padding-left padding-right " +
 	"padding-top page-break-after page-break-before page-break-inside " +
 	"perspective perspective-origin place-content place-items place-self " +
 	"pointer-events position quotes resize text-box-trim text-box-edge content-visibility right rotate row-gap scale " +
-	"scroll-behavior scroll-snap-type overflow-clip-margin scrollbar-gutter scrollbar-width caret-color image-orientation stop-color stop-opacity stroke " +
+	"scroll-behavior scroll-snap-type overflow-clip-margin scrollbar-gutter scrollbar-width caret-color accent-color baseline-source field-sizing image-orientation stop-color stop-opacity stroke " +
 	"stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin " +
 	"stroke-miterlimit stroke-opacity stroke-width tab-size " +
 	"table-layout text-align text-align-last text-anchor text-decoration " +
@@ -146,7 +146,8 @@ function parseDeclarations(text) {
 				validText(value))) {
 			if (value === "")
 				value = " ";
-			if (!known(name))
+			if (!known(name) || (!custom && !acceptable(name,
+					value)))
 				continue;
 			for (const [n, v] of declarations(name, value) || []) {
 				if (!priority && map.get(n)?.priority)
@@ -621,7 +622,7 @@ const CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"]
 	.map(c => "border-" + c + "-radius");
 const DRAWN = ["background-image", "background-position", "background-repeat",
 	"background-size", "box-shadow", "mask-image", "mask-position", "mask-repeat",
-	"mask-size", "filter", "backdrop-filter", "list-style-image", "text-shadow", ...CORNERS];
+	"mask-size", "filter", "backdrop-filter", "list-style-image", "border-image-source", "text-shadow", ...CORNERS];
 
 /** Write the first words of a gradient without what is usual. */
 function plainGradient(text) {
@@ -895,7 +896,8 @@ class CSSRule {
 }
 constants(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3,
 	MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7,
-	KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12 });
+	KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, COUNTER_STYLE_RULE: 11,
+	SUPPORTS_RULE: 12 });
 class CSSGroupingRule extends CSSRule {
 	get cssRules() { return ruleList(this[STATE]); }
 	insertRule(text, at = 0) { return insertRule(this[STATE], text, at); }
@@ -906,9 +908,24 @@ class CSSGroupingRule extends CSSRule {
 	}
 }
 
+class CSSFontFaceDescriptors extends CSSStyleDeclaration {}
+for (const name of ["src", "unicode-range", "ascent-override",
+		"descent-override", "line-gap-override", "size-adjust"]) {
+	const d = {
+		get() { return this.getPropertyValue(name); },
+		set(v) { this.setProperty(name, v); },
+		enumerable: true, configurable: true
+	};
+	Object.defineProperty(CSSFontFaceDescriptors.prototype, name, d);
+	Object.defineProperty(CSSFontFaceDescriptors.prototype,
+		name.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), d);
+}
+
 /** Get the object for the declarations of a rule. */
 function ruleStyle(rule, s) {
-	return s.style || (s.style = new CSSStyleDeclaration(STATE,
+	const Class = rule instanceof CSSFontFaceRule && rule.type === 5 ?
+		CSSFontFaceDescriptors : CSSStyleDeclaration;
+	return s.style || (s.style = new Class(STATE,
 		() => declarationsOf(s), text => {
 			rulesOf(s);
 			s.declarations = text;
@@ -1024,6 +1041,52 @@ function registerProperty(doc, definition) {
 	replaceText(d.propertySheet[STATE], [...d.properties.values()]
 		.join("\n"));
 }
+class CSSCounterStyleRule extends CSSRule {
+	get type() { return 11; }
+	get name() { return this[STATE].head.replace(/^\S+\s+/, ""); }
+	set name(v) {
+		v = String(v);
+		if (!/^-?(?:[a-z_\u0080-\uffff]|\\.|-(?=[\w-]))(?:[\w\u0080-\uffff-]|\\.)*$/i
+				.test(v) || WIDE.test(v) || /^none$/i.test(v))
+			return;
+		this[STATE].head = "@counter-style " + v;
+		this[STATE].changed();
+	}
+	get cssText() {
+		return this[STATE].head + " { " + counterParts(this[STATE].body)
+			.map(([name, value]) => name + ": " + value + "; ")
+			.join("") + "}";
+	}
+}
+
+/** Read the descriptors of an @counter-style rule. */
+function counterParts(body) {
+	return splitOutside(withoutComments(body || ""), ";").map(text =>
+		/^\s*([\w-]+)\s*:\s*([^]*?)\s*$/.exec(text)).filter(m =>
+		m !== null && COUNTER_PARTS.includes(m[1].toLowerCase()))
+		.map(m => [m[1].toLowerCase(), m[2].replace(/\s+/g, " ")]);
+}
+const COUNTER_PARTS = ["system", "symbols", "additive-symbols", "negative",
+	"prefix", "suffix", "range", "pad", "speak-as", "fallback"];
+for (const part of COUNTER_PARTS)
+	Object.defineProperty(CSSCounterStyleRule.prototype, part.replace(
+		/-([a-z])/g, (_, c) => c.toUpperCase()), {
+		get() {
+			return counterParts(this[STATE].body).findLast(d =>
+				d[0] === part)?.[1] ?? "";
+		},
+		set(v) {
+			const s = this[STATE];
+			v = String(v).trim();
+			if (v === "" || /[;{}]/.test(v))
+				return;
+			s.body = [...counterParts(s.body).filter(d =>
+				d[0] !== part), [part, v]].map(d =>
+				d.join(":")).join(";");
+			s.changed();
+		},
+		enumerable: true, configurable: true
+	});
 class CSSPageRule extends CSSFontFaceRule {
 	get type() { return 6; }
 	get selectorText() { return this[STATE].head.slice(5).trim(); }
@@ -1045,6 +1108,7 @@ class CSSImportRule extends CSSRule {
 				s.changed();
 			}));
 	}
+	set media(v) { this.media.mediaText = v; }
 	get styleSheet() { return importedSheet(this); }
 	get layerName() {
 		const m = importParts(this[STATE].head).layer;
@@ -1157,6 +1221,7 @@ class CSSMediaRule extends CSSConditionRule {
 				s.changed();
 			}));
 	}
+	set media(v) { this.media.mediaText = v; }
 }
 class CSSSupportsRule extends CSSConditionRule {
 	get type() { return 12; }
@@ -1279,11 +1344,16 @@ class CSSKeyframesRule extends CSSRule {
 	}
 }
 
+for (let i = 0; i < 100; i++)
+	Object.defineProperty(CSSKeyframesRule.prototype, i, {
+		get() { return rulesOf(this[STATE])[i]; }, configurable: true
+	});
+
 /** Write the places of a block of @keyframes, or null if not valid. */
 function keyPlaces(text) {
 	const places = text.split(",").map(p => p.trim().toLowerCase())
 		.map(p => p === "from" ? "0%" : p === "to" ? "100%" : p);
-	return places.every(p => /^\+?(\d+\.?\d*|\.\d+)%$/.test(p) &&
+	return places.every(p => /^\+?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?%$/.test(p) &&
 		parseFloat(p) <= 100) ? places.map(p => parseFloat(p) + "%")
 		.join(", ") : null;
 }
@@ -1302,7 +1372,7 @@ function makeRule([head, body], sheet, parent, changed) {
 		parent instanceof CSSKeyframesRule ? CSSKeyframeRule :
 		kind === null ? CSSStyleRule : {
 		"font-face": CSSFontFaceRule, page: CSSPageRule,
-		property: CSSPropertyRule,
+		property: CSSPropertyRule, "counter-style": CSSCounterStyleRule,
 		import: CSSImportRule, charset: CSSCharsetRule,
 		namespace: CSSNamespaceRule, media: CSSMediaRule,
 		supports: CSSSupportsRule, keyframes: CSSKeyframesRule,
@@ -1495,7 +1565,10 @@ function insertRule(s, text, at) {
 	at >>>= 0;
 	if (at > rules.length)
 		throw domError(1);
-	if (nested && parsed.length === 0)
+	if (parseRules(text + ";").length > Math.max(parsed.length, 1))
+		throw domError(12);
+	if (nested && (parsed.length === 0 || (parsed.length === 1 &&
+			parsed[0][1] === null && parsed[0][0][0] !== "@")))
 		parsed = joinDeclarations(parseRules(String(text), true));
 	if (parsed.length !== 1)
 		throw domError(12);
@@ -1955,6 +2028,7 @@ const CSS = {
 		return out;
 	},
 	supports(name, value) {
+		needArguments(arguments, 1);
 		if (value === undefined) {
 			const s = /^\s*selector\(([^]*)\)\s*$/i.exec(name);
 			if (s !== null && $.selector(s[1], false) !== null)
@@ -1981,7 +2055,7 @@ Object.defineProperty(CSS, Symbol.toStringTag, { value: "CSS",
 	configurable: true });
 
 const CSS_CLASSES = { CSSStyleDeclaration, CSSRule, CSSStyleRule,
-	CSSFontFaceRule, CSSPageRule, CSSImportRule, CSSCharsetRule,
+	CSSFontFaceRule, CSSCounterStyleRule, CSSFontFaceDescriptors, CSSPageRule, CSSImportRule, CSSCharsetRule,
 	CSSNamespaceRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule,
 	CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSScopeRule,
 	CSSPropertyRule,

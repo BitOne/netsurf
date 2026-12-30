@@ -151,7 +151,7 @@ function isOpenFrom(object, from) {
 	}
 	return true;
 }
-let trustedEvent;
+let trustedEvent, fieldsOf, setFields;
 
 class Event {
 	#type = "";
@@ -170,12 +170,15 @@ class Event {
 	#trusted = false;
 	#time = $.now();
 	#path = [];
+	#fields = null;
 
 	constructor(type, init) {
 		if (arguments.length === 0)
 			throw new TypeError("Event needs a type");
 		this.#type = String(type);
 		if (init != null) {
+			if (typeof init !== "object" && typeof init !== "function")
+				throw new TypeError("The options are not an object");
 			this.#bubbles = !!init.bubbles;
 			this.#cancelable = !!init.cancelable;
 			this.#composed = !!init.composed;
@@ -191,7 +194,9 @@ class Event {
 	get composed() { return this.#composed; }
 	get defaultPrevented() { return this.#prevented; }
 	get isTrusted() { return this.#trusted; }
-	get timeStamp() { return this.#time - startTime; }
+	get timeStamp() {
+		return Math.round((this.#time - startTime) * 200) / 200;
+	}
 	get cancelBubble() { return this.#stopped; }
 	set cancelBubble(v) { if (v) this.#stopped = true; }
 	get returnValue() { return !this.#prevented; }
@@ -206,6 +211,8 @@ class Event {
 		return this.#path.filter(o => isOpenFrom(o, this.#current));
 	}
 	initEvent(type, bubbles, cancelable) {
+		if (arguments.length === 0 || type === STATE)
+			throw new TypeError("Event needs a type");
 		if (this.#dispatching)
 			return;
 		this.#ready = true;
@@ -225,8 +232,16 @@ class Event {
 		if (!capture && HANDLER_TARGET(object, type))
 			attributeHandler(object, type);
 		const found = list || (listenersOf(object) || {})[type];
-		if (found === undefined)
+		if (found === undefined) {
+			if (e.#trusted && OLD_NAMES[type] !== undefined) {
+				e.#type = OLD_NAMES[type];
+				Event.#invoke(e, object, capture);
+				e.#type = type;
+			}
 			return;
+		}
+		const hidden = shadowUsed && $.isNode(object) &&
+			$.host(object.getRootNode()) !== null;
 		for (const l of found.slice()) {
 			if (l.removed || l.capture !== capture)
 				continue;
@@ -234,7 +249,7 @@ class Event {
 				removeListener(object, type, l);
 			e.#passive = l.passive;
 			const before = window.event;
-			currentEvent = e;
+			currentEvent = hidden ? undefined : e;
 			try {
 				if (l.handler) {
 					runHandler(l, object, e);
@@ -308,9 +323,16 @@ class Event {
 			Event.#invoke(e, path[i].object, false);
 		}
 		const last = path[path.length - 1];
-		if (last)
-			e.#target = $.host(last.seen.getRootNode()) !== null ?
-				null : last.seen;
+		const inShadow = n => $.isNode(n) &&
+			$.host(n.getRootNode()) !== null;
+		if (last) {
+			const clear = inShadow(last.seen) || inShadow(last.other);
+			e.#target = clear ? null : last.seen;
+			if (clear && last.other)
+				Object.defineProperty(e, "relatedTarget", {
+					value: null, configurable: true,
+					enumerable: true });
+		}
 		e.#phase = 0;
 		e.#current = null;
 		e.#path = [];
@@ -367,6 +389,8 @@ class Event {
 			e.#trusted = true;
 			return e;
 		};
+		fieldsOf = e => e.#fields;
+		setFields = (e, v) => { e.#fields = v; };
 		handlers.blankEvent = Class => {
 			const e = new Class("");
 			e.#ready = false;
@@ -379,6 +403,14 @@ hide(Event.prototype, DISPATCH, function (target) {
 });
 constants(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2,
 	BUBBLING_PHASE: 3 });
+
+/** Older names of events, for listeners that only know these. */
+const OLD_NAMES = { animationend: "webkitAnimationEnd",
+	animationiteration: "webkitAnimationIteration",
+	animationstart: "webkitAnimationStart",
+	transitionend: "webkitTransitionEnd" };
+const OLD_HANDLERS = Object.fromEntries(Object.values(OLD_NAMES).map(n =>
+	[n.toLowerCase(), n]));
 
 let currentEvent;
 let running = 0;
@@ -420,13 +452,13 @@ function removeListener(object, type, l) {
 
 class EventTarget {
 	addEventListener(type, callback, options) {
-		if (callback == null)
-			return;
 		const target = this === undefined || this === null ? window :
 			this;
 		const o = typeof options === "object" && options !== null ?
 			options : { capture: options };
 		const capture = !!o.capture;
+		if (callback == null)
+			return;
 		type = String(type);
 		if (o.signal && o.signal.aborted)
 			return;
@@ -454,6 +486,9 @@ class EventTarget {
 				return removeListener(target, type, l);
 	}
 	dispatchEvent(e) {
+		if (e instanceof MouseEvent && e.type === "click" &&
+				$.isNode(this) && this.nodeType !== 9)
+			return clickElement(this, e);
 		return dispatchEvent(this === undefined || this === null ?
 			window : this, e);
 	}
@@ -508,7 +543,8 @@ function getHandler(object, type) {
 const WINDOW_EVENTS = new Set(["load", "error", "blur", "focus", "resize",
 	"scroll", "unload", "beforeunload", "hashchange", "popstate",
 	"message", "storage", "online", "offline", "pageshow", "pagehide",
-	"languagechange", "afterprint", "beforeprint"]);
+	"languagechange", "afterprint", "beforeprint", "messageerror",
+	"rejectionhandled", "unhandledrejection"]);
 
 /** Tell if an object can have a handler in an attribute. */
 function HANDLER_TARGET(object, type) {
@@ -534,7 +570,7 @@ function attributeHandler(object, type) {
 			(object.localName === "body" && WINDOW_EVENTS.has(type))) {
 		return;
 	}
-	const text = element.getAttribute("on" + type);
+	const text = element.getAttribute("on" + type.toLowerCase());
 	let known = $.data(element, true);
 	known = known && known.attributes;
 	if (text === (known && known[type] !== undefined ? known[type] : null))
@@ -575,44 +611,91 @@ const HANDLERS = ("abort animationcancel animationend animationiteration " +
 	"selectstart slotchange stalled submit suspend timeupdate toggle " +
 	"touchcancel touchend touchmove touchstart transitioncancel " +
 	"transitionend transitionrun transitionstart volumechange waiting " +
-	"wheel").split(" ");
+	"webkitanimationend webkitanimationiteration webkitanimationstart " +
+	"webkittransitionend wheel").split(" ");
+
+/** Get the object that keeps a handler: the window for some of the body. */
+function handlerOwner(object, type) {
+	if (object === undefined || object === null)
+		return window;
+	return WINDOW_EVENTS.has(type) && $.isNode(object) &&
+		object.nodeType === 1 && /^(body|frameset)$/.test(
+		object.localName) && object.ownerDocument.defaultView || object;
+}
 
 /** Add "on..." properties to an object. */
 function defineHandlers(object, types) {
-	for (const type of types)
-		Object.defineProperty(object, "on" + type, {
+	for (const name of types) {
+		const type = OLD_HANDLERS[name] ?? name;
+		Object.defineProperty(object, "on" + name, {
 			get() {
-				return getHandler(this == null ? window : this,
+				return getHandler(handlerOwner(this, type),
 					type);
 			},
 			set(v) {
-				attributeHandler(this == null ? window : this,
-					type);
-				setHandler(this == null ? window : this, type,
-					v);
+				const owner = handlerOwner(this, type);
+				attributeHandler(owner, type);
+				setHandler(owner, type, v);
 			},
 			enumerable: true, configurable: true
 		});
+	}
 }
 
 /** Make an event class with more fields. */
 function eventClass(name, Parent, fields) {
+	const names = Object.keys(fields);
 	const Class = { [name]: class extends Parent {
-		constructor(type, init) {
+		constructor(type, init = undefined) {
+			if (arguments.length === 0)
+				throw new TypeError(name + " needs a type");
 			super(type, init);
-			for (const f in fields)
-				Object.defineProperty(this, f, {
-					value: init != null && init[f] !==
-						undefined ? init[f] : fields[f],
-					configurable: true, enumerable: true
+			if (init === undefined || init === null)
+				return;
+			const v = fieldsOf(this) ?? {};
+			setFields(this, v);
+			for (const f of names)
+				v[f] = init[f] === undefined ? fields[f] :
+					fieldValue(f, init[f], fields[f]);
+		}
+		static {
+			for (const f of names)
+				Object.defineProperty(this.prototype, f, {
+					get() {
+						return (fieldsOf(this) ??
+							fields)[f];
+					},
+					enumerable: true, configurable: true
 				});
 		}
 	} }[name];
 	return Class;
 }
 
-/** Set the fields of an event again. */
+/** Convert the value for a field of an event to the kind of its usual one. */
+function fieldValue(name, value, usual) {
+	switch (typeof usual) {
+	case "string":
+		return String(value);
+	case "boolean":
+		return !!value;
+	case "number":
+		value = +value;
+		if (Number.isFinite(value))
+			return value;
+		if (name === "elapsedTime")
+			throw new TypeError(name + " is not a number");
+		return 0;
+	}
+	if (name === "view" && value !== null && value.window !== value)
+		throw new TypeError("The view is not a window");
+	return value;
+}
+
+/** Set the fields of an event again, unless it is on its way. */
 function initFields(e, fields) {
+	if (e.eventPhase !== 0)
+		return;
 	for (const f in fields)
 		Object.defineProperty(e, f, { value: fields[f],
 			configurable: true, enumerable: true });
@@ -658,9 +741,11 @@ const StorageEvent = eventClass("StorageEvent", Event, { key: null,
 const SubmitEvent = eventClass("SubmitEvent", Event, { submitter: null });
 const FormDataEvent = eventClass("FormDataEvent", Event, { formData: null });
 const AnimationEvent = eventClass("AnimationEvent", Event, {
-	animationName: "", elapsedTime: 0, pseudoElement: "" });
+	animationName: "", elapsedTime: 0, pseudoElement: "",
+	animation: null });
 const TransitionEvent = eventClass("TransitionEvent", Event, {
-	propertyName: "", elapsedTime: 0, pseudoElement: "" });
+	propertyName: "", elapsedTime: 0, pseudoElement: "",
+	animation: null });
 const PromiseRejectionEvent = eventClass("PromiseRejectionEvent", Event, {
 	promise: null, reason: undefined });
 const CloseEvent = eventClass("CloseEvent", Event, { wasClean: false,
@@ -669,11 +754,9 @@ const MediaQueryListEvent = eventClass("MediaQueryListEvent", Event, {
 	media: "", matches: false });
 const ToggleEvent = eventClass("ToggleEvent", Event, { oldState: "",
 	newState: "" });
-const MutationEvent = eventClass("MutationEvent", Event, { relatedNode: null,
-	prevValue: "", newValue: "", attrName: "", attrChange: 0 });
 
 extend(UIEvent, {
-	initUIEvent(type, bubbles, cancelable, view = null, detail = 0) {
+	initUIEvent(type = STATE, bubbles, cancelable, view = null, detail = 0) {
 		this.initEvent(type, bubbles, cancelable);
 		initFields(this, { view, detail });
 	}
@@ -687,7 +770,7 @@ extend(MouseEvent, {
 	get offsetY() { return eventOffset(this, 1); },
 	get which() { return this.type === "mousemove" ? 0 : this.button + 1; },
 	getModifierState(key) { return modifierState(this, key); },
-	initMouseEvent(type, bubbles, cancelable, view = null, detail = 0,
+	initMouseEvent(type = STATE, bubbles, cancelable, view = null, detail = 0,
 			screenX = 0, screenY = 0, clientX = 0, clientY = 0,
 			ctrlKey = false, altKey = false, shiftKey = false,
 			metaKey = false, button = 0, relatedTarget = null) {
@@ -699,7 +782,7 @@ extend(MouseEvent, {
 });
 extend(KeyboardEvent, {
 	getModifierState(key) { return modifierState(this, key); },
-	initKeyboardEvent(type, bubbles, cancelable, view = null, key = "",
+	initKeyboardEvent(type = STATE, bubbles, cancelable, view = null, key = "",
 			location = 0, ctrlKey = false, altKey = false,
 			shiftKey = false, metaKey = false) {
 		this.initEvent(type, bubbles, cancelable);
@@ -708,21 +791,11 @@ extend(KeyboardEvent, {
 	}
 });
 extend(CustomEvent, {
-	initCustomEvent(type, bubbles, cancelable, detail = null) {
+	initCustomEvent(type = STATE, bubbles, cancelable, detail = null) {
 		this.initEvent(type, bubbles, cancelable);
 		initFields(this, { detail });
 	}
 });
-extend(MutationEvent, {
-	initMutationEvent(type, bubbles, cancelable, relatedNode = null,
-			prevValue = "", newValue = "", attrName = "",
-			attrChange = 0) {
-		this.initEvent(type, bubbles, cancelable);
-		initFields(this, { relatedNode, prevValue, newValue, attrName,
-			attrChange });
-	}
-});
-constants(MutationEvent, { MODIFICATION: 1, ADDITION: 2, REMOVAL: 3 });
 constants(WheelEvent, { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1,
 	DOM_DELTA_PAGE: 2 });
 constants(KeyboardEvent, { DOM_KEY_LOCATION_STANDARD: 0,
@@ -748,7 +821,7 @@ const EVENT_CLASSES = { Event, UIEvent, MouseEvent, PointerEvent, WheelEvent,
 	CustomEvent, ErrorEvent, MessageEvent, ProgressEvent, PopStateEvent,
 	HashChangeEvent, PageTransitionEvent, StorageEvent, SubmitEvent,
 	FormDataEvent, AnimationEvent, TransitionEvent, PromiseRejectionEvent,
-	CloseEvent, MediaQueryListEvent, ToggleEvent, MutationEvent };
+	CloseEvent, MediaQueryListEvent, ToggleEvent };
 tag(...Object.values(EVENT_CLASSES), EventTarget);
 expose({ EventTarget, ...EVENT_CLASSES });
 tag(DOMException);

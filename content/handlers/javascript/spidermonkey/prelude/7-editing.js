@@ -87,6 +87,51 @@ function placeAt(root, x, y) {
 	return n.nodeType === 1 ? [n.parentNode, indexOf(n)] : [n, at];
 }
 
+/** A place in a text, for example the one near a point. */
+class CaretPosition {
+	#node;
+	#at;
+	constructor(key, node, at) {
+		if (key !== STATE)
+			illegal();
+		this.#node = node;
+		this.#at = at;
+	}
+	get offsetNode() { return this.#node; }
+	get offset() { return this.#at; }
+	getClientRect() {
+		if (this.#node.nodeType === 1 && !this.#node.firstChild)
+			return null;
+		const r = new Range();
+		r.setStart(this.#node, this.#at);
+		r.collapse(true);
+		return r.getBoundingClientRect();
+	}
+}
+tag(CaretPosition);
+expose({ CaretPosition });
+
+/** Get the place in the text of a field that is nearest to a point. */
+function caretInField(e, x, y) {
+	const s = getComputedStyle(e), r = $.rect(e);
+	const lines = e.value.split("\n");
+	const high = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2;
+	const line = e.localName === "input" ? 0 : Math.min(lines.length - 1,
+		Math.max(0, Math.floor((y - r[1] - r[4] - r[8] + r[15]) /
+		high)));
+	const start = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0);
+	const context = fieldContext ??= document.createElement("canvas")
+		.getContext("2d");
+	context.font = s.font || s.fontSize + " " + s.fontFamily;
+	const left = x - r[0] - r[7] - r[11] + r[14], text = lines[line];
+	let at = 0;
+	while (at < text.length && context.measureText(text.slice(0, at)).width +
+			context.measureText(text[at]).width / 2 < left)
+		at++;
+	return start + at;
+}
+let fieldContext;
+
 let pressedHost = null;
 
 /** Put the caret where the mouse was pressed. */

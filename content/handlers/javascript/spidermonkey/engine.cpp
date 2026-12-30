@@ -1999,7 +1999,21 @@ static bool attach_shadow(JSContext *cx, unsigned argc, JS::Value *vp)
 
 	if (root == nullptr)
 		return false;
-	host_set_shadow(n, root);
+	host_set_shadow(n, root, args.get(2).isInt32() ?
+			args.get(2).toInt32() : 0);
+	args.rval().setUndefined();
+	return true;
+}
+
+/** Give a node its slot: the node and the slot or null. */
+static bool assign_slot(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	host_node *n = node_argument(cx, args.get(0));
+
+	if (n == nullptr)
+		return false;
+	host_assign_slot(n, node_of(args.get(1)));
 	args.rval().setUndefined();
 	return true;
 }
@@ -2069,11 +2083,21 @@ static bool seen(JSContext *cx, unsigned argc, JS::Value *vp)
 	CallArgs args = JS::CallArgsFromVp(argc, vp);
 	host_node *n = node_argument(cx, args.get(0));
 	JS::RootedValueArray<13> v(cx);
-	double r[12] = { 0 };
+	double r[12] = { 0 }, margin[8] = { 0 };
 
 	if (n == nullptr)
 		return false;
-	v[0].setInt32(host_seen(n, node_of(args.get(1)), r));
+	for (int i = 0; i < 8; i++) {
+		JS::RootedValue one(cx);
+
+		if (!args.get(2 + i / 4).isObject())
+			continue;
+		JS::RootedObject list(cx, &args.get(2 + i / 4).toObject());
+		if (!JS_GetElement(cx, list, i % 4, &one) ||
+				!JS::ToNumber(cx, one, &margin[i]))
+			return false;
+	}
+	v[0].setInt32(host_seen(n, node_of(args.get(1)), margin, r));
 	for (int i = 0; i < 12; i++)
 		v[i + 1].setNumber(r[i]);
 	JSObject *array = JS::NewArrayObject(cx, v);
@@ -2283,7 +2307,7 @@ static bool now(JSContext *cx, unsigned argc, JS::Value *vp)
 static bool animation_array(JSContext *cx, const host_animation *a,
 		JS::MutableHandleValue out)
 {
-	JS::RootedValueArray<8 + HOST_ANIMATION_NUMBERS> v(cx);
+	JS::RootedValueArray<10 + HOST_ANIMATION_NUMBERS> v(cx);
 
 	v[0].setInt32(a->id);
 	v[1].setInt32(a->kind);
@@ -2292,6 +2316,8 @@ static bool animation_array(JSContext *cx, const host_animation *a,
 	v[6].setNumber(a->iteration);
 	for (int i = 0; i < HOST_ANIMATION_NUMBERS; i++)
 		v[8 + i].setNumber(a->numbers[i]);
+	v[8 + HOST_ANIMATION_NUMBERS].setBoolean(a->waiting);
+	v[9 + HOST_ANIMATION_NUMBERS].setInt32(a->order);
 	if (!new_string(cx, a->name, strlen(a->name), v[2]) ||
 			!wrap(cx, a->node, v[3]) || !new_string(cx, a->easing,
 			strlen(a->easing), v[7]))
@@ -2362,13 +2388,29 @@ static bool animation_get(JSContext *cx, unsigned argc, JS::Value *vp)
 
 	if (doc == nullptr)
 		return false;
+	if (JS::ToBoolean(args.get(2)))
+		host_flush(doc);
 	args.rval().setNull();
 	return !args.get(1).isInt32() || !host_animation_get(doc,
 			args.get(1).toInt32(), &a) || animation_array(cx, &a,
 			args.rval());
 }
 
-/** Change an animation: document, number, numbers, easing, keyframes. */
+/** Note that a script enabled a link to a style sheet. */
+static bool enable_link(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	host_node *n = node_argument(cx, args.get(0));
+
+	if (n == nullptr)
+		return false;
+	host_enable_link(n);
+	args.rval().setUndefined();
+	return true;
+}
+
+/** Change an animation: document, number, numbers, easing, keyframes, whether
+ * it was played or paused. */
 static bool animation_set(JSContext *cx, unsigned argc, JS::Value *vp)
 {
 	CallArgs args = JS::CallArgsFromVp(argc, vp);
@@ -2382,7 +2424,8 @@ static bool animation_set(JSContext *cx, unsigned argc, JS::Value *vp)
 		return false;
 	version++;
 	args.rval().setBoolean(args.get(1).isInt32() && host_animation_set(doc,
-			args.get(1).toInt32(), numbers, easing.s, frames.s));
+			args.get(1).toInt32(), numbers, easing.s, frames.s,
+			JS::ToBoolean(args.get(5))));
 	return true;
 }
 
@@ -2932,10 +2975,10 @@ static const JSFunctionSpec services[] = {
 	JS_FN("abort", abort_request, 1, 0),
 	JS_FN("animationCancel", animation_cancel, 2, 0),
 	JS_FN("animationFrames", animation_frames, 2, 0),
-	JS_FN("animationGet", animation_get, 2, 0),
+	JS_FN("animationGet", animation_get, 3, 0),
 	JS_FN("animationNew", animation_new, 6, 0),
 	JS_FN("animationNow", animation_now, 1, 0),
-	JS_FN("animationSet", animation_set, 5, 0),
+	JS_FN("animationSet", animation_set, 6, 0),
 	JS_FN("animations", animation_all, 1, 0),
 	JS_FN("attributes", attributes, 1, 0),
 	JS_FN("byId", by_id, 2, 0),
@@ -2953,7 +2996,7 @@ static const JSFunctionSpec services[] = {
 	JS_FN("formSet", form_set, 3, 0),
 	JS_FN("frameWindow", frame_window, 1, 0),
 	JS_FN("hits", hits, 3, 0),
-	JS_FN("seen", seen, 2, 0),
+	JS_FN("seen", seen, 4, 0),
 	JS_FN("isNode", is_node, 1, 0),
 	JS_FN("members", members, 2, 0),
 	JS_FN("moduleCompile", module_compile, 2, 0),
@@ -2975,10 +3018,12 @@ static const JSFunctionSpec services[] = {
 	JS_FN("setAttributeNS", set_attribute_ns, 4, 0),
 	JS_FN("setHTML", set_html, 2, 0),
 	JS_FN("setSheet", set_sheet, 2, 0),
+	JS_FN("enableLink", enable_link, 1, 0),
 	JS_FN("sheetSerial", sheet_serial, 1, 0),
 	JS_FN("sheetText", sheet_text, 1, 0),
 	JS_FN("adoptSheet", adopt_sheet, 4, 0),
-	JS_FN("attachShadow", attach_shadow, 2, 0),
+	JS_FN("assignSlot", assign_slot, 2, 0),
+	JS_FN("attachShadow", attach_shadow, 3, 0),
 	JS_FN("shadow", related_node<host_shadow>, 1, 0),
 	JS_FN("host", related_node<host_shadow_host>, 1, 0),
 	JS_FN("slot", related_node<host_slot>, 1, 0),

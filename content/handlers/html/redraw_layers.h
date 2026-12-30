@@ -54,6 +54,7 @@ struct html_paint {
 	bool last;		/**< has the right end of an inline box */
 	bool again;		/**< the border was drawn before */
 	bool rounded;		/**< at least one corner is round */
+	bool framed;		/**< a picture is drawn in place of the border */
 	bool mask;		/**< the mask is drawn, not the background */
 	int layer;		/**< number of the only layer drawn, from 1 */
 	/** Word of mask-mode for this layer, or NULL */
@@ -77,7 +78,26 @@ bool html_paint_is_fixed(const struct box *box);
 /** Get how far the shadows of a box reach out of it, in pixels. */
 int html_paint_shadow_reach(const struct html_content *c, struct box *box);
 
-/** Whether a box has a shadow or round corners. */
+/** Get how far the outline and the picture of the border reach out of a box. */
+int html_paint_frame_reach(const struct html_content *c, struct box *box);
+
+/** Whether a box has an outline. It must have a style. */
+bool html_paint_has_outline(const struct box *box);
+
+/**
+ * Draw the outline of a box or of a line of an inline box.
+ *
+ * \param p     place of the box; all members up to last are set
+ * \param clip  area that may be drawn
+ * \return false if drawing failed
+ */
+bool html_paint_outline(struct html_paint *p, const struct rect *clip);
+
+/** Draw the picture of a border, if framed is set. */
+bool html_paint_border_picture(const struct html_paint *p,
+		const struct rect *clip);
+
+/** Whether a box has a shadow, round corners or a picture as border. */
 bool html_paint_has_shape(const struct box *box);
 
 /** Find the radii of the corners of the border edge. */
@@ -172,6 +192,13 @@ bool html_paint_mask(struct html_paint *p, const struct rect *clip);
 
 /** Whether the background of a box is only seen where it has text. */
 bool html_paint_is_in_text(const struct box *box);
+
+/** Whether the background of a box is only seen where its border is. */
+bool html_paint_is_in_border(const struct box *box);
+
+/** Draw the border of a box in black. */
+bool html_paint_border_shape(const struct html_paint *p,
+		const struct rect *clip);
 
 /**
  * Get the own size of a picture in pixels.

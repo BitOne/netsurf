@@ -54,6 +54,8 @@ enum html_animation_number {
 	HTML_ANIMATION_ITERATION_START,
 	HTML_ANIMATION_DIRECTION, /**< bit 0: reverse, bit 1: alternate */
 	HTML_ANIMATION_FILL, /**< bit 0: forwards, bit 1: backwards */
+	HTML_ANIMATION_GROWS, /**< 1 if each iteration starts at the end of the
+			one before */
 	HTML_ANIMATION_NUMBERS
 };
 
@@ -80,6 +82,8 @@ struct html_animation_info {
 	const char *easing;
 	double progress; /**< not a number if it has no effect */
 	double iteration; /**< not a number if it has no effect */
+	bool waiting; /**< starts with the first layout */
+	int order; /**< place among those of the same element and kind */
 };
 
 /**
@@ -134,9 +138,13 @@ int html_animation_new(struct html_content *c, struct dom_node *node,
 bool html_animation_get(struct html_content *c, int id,
 		struct html_animation_info *info);
 
-/** Change the numbers, and the easing and the keyframes if not NULL. */
+/**
+ * Change the numbers, and the easing and the keyframes if not NULL. If it was
+ * played or paused by a script, the styles do not do that any more.
+ */
 bool html_animation_set(struct html_content *c, int id, const double *numbers,
-		const char *easing, const char *frames);
+		const char *easing, const char *frames,
+		bool played);
 
 /** End an animation without a trace. */
 void html_animation_cancel(struct html_content *c, int id);

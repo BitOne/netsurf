@@ -55,6 +55,9 @@
 /** Largest number of pixels of a picture made here */
 #define MAX_PIXELS (1 << 22)
 
+/** What the parser writes for a set of pictures without a usable one */
+#define NO_PICTURE "linear-gradient(#00000000)"
+
 /** Most colours of a gradient */
 #define MAX_STOPS 256
 
@@ -95,6 +98,15 @@ struct gradient {
 struct area {
 	float x, y, w, h;
 };
+
+/** Get the text of a property of a box, NULL when it has its usual value. */
+static const char *value_of(const struct box *box,
+		lwc_string *(*get)(const css_computed_style *style))
+{
+	lwc_string *text = box->style == NULL ? NULL : get(box->style);
+
+	return text == NULL ? NULL : lwc_string_data(text);
+}
 
 /** Get the text of a property, NULL when it has its usual value. */
 static const char *text_of(const struct box *box, text_getter get)
@@ -429,6 +441,8 @@ bool html_paint_is_fixed(const struct box *box)
 bool html_paint_has_shape(const struct box *box)
 {
 	return text_of(box, css_computed_box_shadow) != NULL ||
+			value_of(box, css_computed_border_image_source) !=
+			NULL ||
 			text_of(box, css_computed_border_top_left_radius) !=
 			NULL || text_of(box,
 			css_computed_border_top_right_radius) != NULL ||
@@ -492,6 +506,8 @@ bool html_paint_fetch(struct html_content *c, struct box *box)
 
 	return html_filter_fetch(c, box) && fetch_list(c, box, text_of(box,
 			css_computed_background_images)) &&
+			fetch_list(c, box, value_of(box,
+			css_computed_border_image_source)) &&
 			(mask == NULL || fetch_list(c, box,
 			lwc_string_data(mask)));
 }
@@ -1080,8 +1096,6 @@ static bool clip_layer(const struct html_paint *p, const char *kind,
 
 	if (kind == NULL)
 		return true;
-	if (strncmp(kind, "border-a", 8) == 0)
-		return false;
 	if (strncmp(kind, "no-clip", 7) == 0)
 		return true;
 	a = box_area(p, kind[0]);
@@ -2062,12 +2076,15 @@ static bool draw_shadows(const struct html_paint *p, const struct rect *clip,
 	return true;
 }
 
+static bool has_border_picture(const struct html_paint *p);
+
 /* exported function documented in html/redraw_layers.h */
 bool html_paint_begin(struct html_paint *p, const struct rect *clip,
 		bool shadow)
 {
 	memset(p->outer.saved, 0, sizeof(p->outer.saved));
 	find_radii(p);
+	p->framed = has_border_picture(p);
 	if (shadow && draw_shadows(p, clip, false) == false)
 		return false;
 	if (p->rounded == false)
@@ -2124,7 +2141,7 @@ static bool draw_border_corner(const struct html_paint *p, int i,
 	int stride, x, y, k;
 	struct bitmap *b;
 
-	if ((p->border[sx] == 0 && p->border[sy] == 0) ||
+	if (p->framed || (p->border[sx] == 0 && p->border[sy] == 0) ||
 			cut(&r, clip) == false)
 		return true;
 	if (p->again && (p->box->border[sx].c & p->box->border[sy].c) >> 24 !=
@@ -2173,6 +2190,584 @@ bool html_paint_end(struct html_paint *p, const struct rect *clip)
 	ok = corners_restore(p, &p->outer) && ok;
 	p->rounded = false;
 	return ok;
+}
+
+/** Pixels of the picture of a border */
+struct border_picture {
+	const uint32_t *p;
+	uint32_t *own;		/**< pixels to free, or NULL */
+	int w, h, stride;
+	uint32_t solid;		/**< bits to set for a picture without holes */
+	float width, height;	/**< its size in units of the page */
+};
+
+/** Where a pixel of a border picture comes from, along one line */
+struct border_step {
+	int a, b;	/**< the two pixels, -1 if there is nothing */
+	int f;		/**< how much of the second one, up to 256 */
+};
+
+/** One direction of a border picture */
+struct border_axis {
+	float start, size;	/**< the area on the screen */
+	float width[2];		/**< widths of the border on the screen */
+	float slice[2];		/**< parts of the picture for them */
+	float whole;		/**< size of the picture */
+	int pixels;		/**< the same in pixels */
+	char repeat;		/**< first letter of the word, 'o' for round */
+};
+
+/** What to paint to get the pixels of a picture */
+struct border_painter {
+	const struct redraw_context *ctx;
+	struct hlcache_handle *h;
+	int w, height;
+	uint32_t *out;		/**< gets the pixels */
+};
+
+/** Paint a picture that has no pixels of its own. */
+static bool paint_border_picture(void *pw, const struct rect *area)
+{
+	const struct border_painter *b = pw;
+	struct content_redraw_data data = {
+		.width = b->w, .height = b->height,
+		.background_colour = NS_TRANSPARENT, .scale = 1
+	};
+
+	svg_set_size(hlcache_handle_get_content(b->h), b->w, b->height);
+	return content_redraw(b->h, &data, area, b->ctx);
+}
+
+/** Find the pixels of a picture on a surface of its own. */
+static void read_border_picture(const struct redraw_context *ctx, void *pw)
+{
+	struct border_painter *b = pw;
+	const struct rect area = { 0, 0, b->w, b->height };
+	struct picture picture = { 0, 0, NULL };
+	int i;
+
+	b->ctx = ctx;
+	if (html_group_alone(ctx, &area, paint_border_picture, b, &picture) ==
+			false)
+		return;
+	b->out = malloc(sizeof(*b->out) * b->w * b->height);
+	for (i = 0; i < b->w * b->height && b->out != NULL; i++) {
+		const struct dot *d = &picture.dot[i];
+
+		b->out[i] = pixel((struct paint_colour) { d->r, d->g, d->b,
+				d->a });
+	}
+	free(picture.dot);
+}
+
+/** Get the pixels of a picture that has none of its own. */
+static uint32_t *border_painted(struct hlcache_handle *h, int w, int height)
+{
+	struct border_painter b = { .h = h, .w = w, .height = height };
+	struct bitmap *surface;
+
+	if ((int64_t) w * height > MAX_PIXELS)
+		return NULL;
+	surface = guit->bitmap->create(w, height, BITMAP_OPAQUE);
+	if (surface == NULL)
+		return NULL;
+	guit->bitmap->paint(surface, read_border_picture, &b);
+	guit->bitmap->destroy(surface);
+	return b.out;
+}
+
+/**
+ * Get the picture of a border.
+ *
+ * \param p      state
+ * \param image  text of border-image-source
+ * \param area   area of the border picture on the screen
+ * \param out    gets the picture
+ * \return whether there is one
+ */
+static bool border_picture(const struct html_paint *p, const char *image,
+		const struct area *area, struct border_picture *out)
+{
+	struct hlcache_handle *h;
+	struct bitmap *b;
+	struct area size;
+	float w, height, ratio, pixels;
+
+	memset(out, 0, sizeof(*out));
+	if (strncmp(image, "url(", 4) != 0) {
+		struct gradient *g;
+
+		out->w = out->stride = max(1, lroundf(area->w));
+		out->h = max(1, lroundf(area->h));
+		out->width = area->w / p->scale;
+		out->height = area->h / p->scale;
+		g = (int64_t) out->w * out->h > MAX_PIXELS ? NULL :
+				malloc(sizeof(*g));
+		if (g == NULL)
+			return false;
+		if (read_gradient(p, image, area->w, area->h, g))
+			out->own = malloc(sizeof(*out->own) * out->w * out->h);
+		if (out->own != NULL)
+			fill_gradient(g, out->own, out->w, 0, 0, out->w,
+					out->h);
+		free(g);
+		out->p = out->own;
+		return out->p != NULL;
+	}
+	h = layer_content(p, p->box, image);
+	if (h == NULL)
+		return false;
+	own_size(p, h, &w, &height, &ratio);
+	if (ratio < 0)
+		return false;
+	pixels = resolution(image);
+	tile_size(p, NULL, &size, area, w / pixels, height / pixels, ratio);
+	out->width = size.w / p->scale;
+	out->height = size.h / p->scale;
+	if (size.w <= 0 || size.h <= 0)
+		return false;
+	b = content_get_bitmap(h);
+	if (b != NULL) {
+		out->w = guit->bitmap->get_width(b);
+		out->h = guit->bitmap->get_height(b);
+		out->stride = guit->bitmap->get_rowstride(b) / 4;
+		out->solid = guit->bitmap->get_opaque(b) ? 0xff000000 : 0;
+		out->p = (const uint32_t *) (const void *)
+				guit->bitmap->get_buffer(b);
+		return out->p != NULL && out->w > 0 && out->h > 0;
+	}
+	out->w = out->stride = max(1, lroundf(size.w));
+	out->h = max(1, lroundf(size.h));
+	out->own = border_painted(h, out->w, out->h);
+	out->p = out->own;
+	return out->p != NULL;
+}
+
+/** Find the two pixels for a place in a part of a picture. */
+static struct border_step border_step(const struct border_axis *a, float at,
+		float from, float to)
+{
+	float k = a->pixels / a->whole, whole;
+	int low = floorf(from * k + .01f), high = ceilf(to * k - .01f) - 1;
+	struct border_step s;
+
+	high = max(low, high);
+	at = at * k - .5f;
+	whole = floorf(at);
+	s.a = min(max((int) whole, low), high);
+	s.b = min(max((int) whole + 1, low), high);
+	s.f = (at - whole) * 256 + .5f;
+	if (s.f <= 2 || s.f >= 254)
+		s.a = s.b = s.f <= 2 ? s.a : s.b;
+	s.a = min(max(s.a, 0), a->pixels - 1);
+	s.b = min(max(s.b, 0), a->pixels - 1);
+	return s;
+}
+
+/**
+ * Find where the pixels of a line across a border picture come from.
+ *
+ * \param a       the direction
+ * \param factor  size of the tiles between the corners, for their picture
+ * \param from    first pixel on the screen
+ * \param count   number of pixels
+ * \param out     gets the places
+ */
+static void border_steps(const struct border_axis *a, float factor, int from,
+		int count, struct border_step *out)
+{
+	float middle = a->size - a->width[0] - a->width[1];
+	float part = a->whole - a->slice[0] - a->slice[1];
+	float tile = a->repeat == 's' ? middle : part * factor;
+	float gap = 0, first = 0, t, u;
+	int i, n;
+
+	if (a->repeat == 'o' && tile > 0)
+		tile = middle / max(1.f, floorf(middle / tile + .5f));
+	if (a->repeat == 'r')
+		first = (middle - tile) / 2;
+	if (a->repeat == 'p' && tile > 0) {
+		n = middle / tile + 1e-3f;
+		gap = (middle - n * tile) / (n + 1);
+		first = gap;
+		if (n == 0)
+			tile = 0;
+	}
+	for (i = 0; i < count; i++) {
+		out[i].a = -1;
+		t = from + i + .5f - a->start;
+		if (t < 0 || t >= a->size)
+			continue;
+		if (t < a->width[0]) {
+			if (a->slice[0] > 0)
+				out[i] = border_step(a, t * a->slice[0] /
+						a->width[0], 0, a->slice[0]);
+			continue;
+		}
+		if (t >= a->size - a->width[1]) {
+			if (a->slice[1] > 0)
+				out[i] = border_step(a, a->whole - (a->size -
+						t) * a->slice[1] / a->width[1],
+						a->whole - a->slice[1],
+						a->whole);
+			continue;
+		}
+		if (tile <= 0 || part <= 0)
+			continue;
+		u = t - a->width[0] - first;
+		u -= floorf(u / (tile + gap)) * (tile + gap);
+		if (u < tile)
+			out[i] = border_step(a, a->slice[0] + u / tile * part,
+					a->slice[0], a->slice[0] + part);
+	}
+}
+
+/** Get a pixel of a border picture between four of its pixels. */
+static uint32_t border_pixel(const struct border_picture *b,
+		const struct border_step *x, const struct border_step *y)
+{
+	const uint32_t *top = b->p + y->a * b->stride;
+	const uint32_t *low = b->p + y->b * b->stride;
+	uint32_t v[4] = { top[x->a] | b->solid, top[x->b] | b->solid,
+			low[x->a] | b->solid, low[x->b] | b->solid };
+	uint32_t part[4], alpha = 0, out;
+	int i, shift;
+
+	if (v[0] == v[1] && v[0] == v[2] && v[0] == v[3])
+		return v[0];
+	part[0] = (256 - x->f) * (256 - y->f);
+	part[1] = x->f * (256 - y->f);
+	part[2] = (256 - x->f) * y->f;
+	part[3] = x->f * y->f;
+	for (i = 0; i < 4; i++) {
+		part[i] = (part[i] >> 4) * (v[i] >> 24);
+		alpha += part[i];
+	}
+	if (alpha == 0)
+		return 0;
+	out = ((alpha + 2048) >> 12) << 24;
+	for (shift = 0; shift < 24; shift += 8) {
+		uint64_t sum = alpha / 2;
+
+		for (i = 0; i < 4; i++)
+			sum += (uint64_t) part[i] * ((v[i] >> shift) & 0xff);
+		out |= (uint32_t) (sum / alpha) << shift;
+	}
+	return out;
+}
+
+/** Read up to four values for the sides of a box into their places. */
+static int border_values(const char *s, const char *at[4])
+{
+	static const int same[4] = { 0, 0, 0, 1 };
+	int i, count = 0;
+
+	while (count < 4 && *s != '\0') {
+		if (take(&s, "fill"))
+			continue;
+		at[count++] = s;
+		s += strcspn(s, " ");
+		s += *s == ' ';
+	}
+	for (i = max(count, 1); i < 4 && count > 0; i++)
+		at[i] = at[same[i]];
+	return count;
+}
+
+/** Read a value that can be a number. Gives whether it is one. */
+static bool border_number(const char *s, float *value)
+{
+	char *end;
+
+	if (strncmp(s, "calc#", 5) == 0)
+		return false;
+	*value = strtof(s, &end);
+	return end != s && (*end == ' ' || *end == '\0');
+}
+
+/** Find the area of the border picture. */
+static struct area border_area(const struct html_paint *p)
+{
+	const char *text = value_of(p->box, css_computed_border_image_outset);
+	const char *at[4];
+	struct area a = box_area(p, 'b');
+	float out[4] = { 0 };
+	int i;
+
+	if (text == NULL || border_values(text, at) == 0)
+		return a;
+	for (i = 0; i < 4; i++)
+		if (border_number(at[i], &out[i]))
+			out[i] *= p->border[i];
+		else
+			out[i] = read_length(p, &at[i], 0);
+	a.x -= out[LEFT];
+	a.y -= out[TOP];
+	a.w += out[LEFT] + out[RIGHT];
+	a.h += out[TOP] + out[BOTTOM];
+	return a;
+}
+
+/** Find the widths of the border picture and its parts. */
+static void border_sides(const struct html_paint *p, const struct area *area,
+		const struct border_picture *b, float slice[4], float width[4])
+{
+	const char *slices = value_of(p->box, css_computed_border_image_slice);
+	const char *widths = value_of(p->box, css_computed_border_image_width);
+	const char *at[4], *wide[4];
+	float k = 1;
+	int i;
+
+	if (slices != NULL && border_values(slices, at) == 0)
+		slices = NULL;
+	if (widths != NULL && border_values(widths, wide) == 0)
+		widths = NULL;
+	for (i = 0; i < 4; i++) {
+		bool across = i == LEFT || i == RIGHT;
+		float whole = across ? b->width : b->height;
+
+		slice[i] = whole;
+		if (slices != NULL && border_number(at[i], &slice[i]) == false)
+			slice[i] = strncmp(at[i], "calc#", 5) == 0 ?
+					read_length(p, &at[i], whole *
+					p->scale) / p->scale :
+					strtof(at[i], NULL) * whole / 100;
+		slice[i] = min(max(slice[i], 0.f), whole);
+		width[i] = 1;
+		if (widths != NULL && strncmp(wide[i], "auto", 4) == 0)
+			width[i] = slice[i] * p->scale;
+		else if (widths == NULL || border_number(wide[i], &width[i]))
+			width[i] *= p->border[i];
+		else
+			width[i] = max(0.f, read_length(p, &wide[i], across ?
+					area->w : area->h));
+	}
+	if (width[LEFT] + width[RIGHT] > area->w)
+		k = min(k, area->w / (width[LEFT] + width[RIGHT]));
+	if (width[TOP] + width[BOTTOM] > area->h)
+		k = min(k, area->h / (width[TOP] + width[BOTTOM]));
+	for (i = 0; i < 4; i++)
+		width[i] *= k;
+}
+
+/** Whether the border of a box is a picture that is there. */
+static bool has_border_picture(const struct html_paint *p)
+{
+	const char *image = value_of(p->box, css_computed_border_image_source);
+
+	return image != NULL && strcmp(image, NO_PICTURE) != 0 &&
+			(strncmp(image, "url(", 4) != 0 ||
+			layer_content(p, p->box, image) != NULL);
+}
+
+/** Get how much larger the parts along a side are drawn, 0 for none. */
+static float side_factor(const float slice[4], const float width[4], int side)
+{
+	return slice[side] > 0 ? width[side] / slice[side] : 0;
+}
+
+/* exported function documented in html/redraw_layers.h */
+bool html_paint_border_picture(const struct html_paint *p,
+		const struct rect *clip)
+{
+	const char *image = value_of(p->box, css_computed_border_image_source);
+	const char *slices = value_of(p->box, css_computed_border_image_slice);
+	const char *repeats = value_of(p->box,
+			css_computed_border_image_repeat);
+	const struct area area = border_area(p);
+	bool fill = slices != NULL && strstr(slices, "fill") != NULL;
+	struct border_picture b;
+	struct border_step *steps, *across[3], *down[3];
+	struct border_axis x, y;
+	struct rect r = { floorf(area.x), floorf(area.y),
+			ceilf(area.x + area.w), ceilf(area.y + area.h) };
+	float slice[4], width[4], factor[4];
+	struct bitmap *bitmap = NULL;
+	uint32_t *row;
+	int stride, w, h, i, k;
+
+	if (area.w <= 0 || area.h <= 0 || cut(&r, clip) == false)
+		return true;
+	w = r.x1 - r.x0;
+	h = r.y1 - r.y0;
+	if (border_picture(p, image, &area, &b) == false)
+		return true;
+	border_sides(p, &area, &b, slice, width);
+	x = (struct border_axis) { area.x, area.w, { width[LEFT],
+			width[RIGHT] }, { slice[LEFT], slice[RIGHT] }, b.width,
+			b.w, 's' };
+	y = (struct border_axis) { area.y, area.h, { width[TOP],
+			width[BOTTOM] }, { slice[TOP], slice[BOTTOM] },
+			b.height, b.h, 's' };
+	if (repeats != NULL) {
+		x.repeat = repeats[0] == 's' && repeats[1] == 'p' ? 'p' :
+				repeats[0] == 'r' && repeats[1] == 'o' ? 'o' :
+				repeats[0];
+		repeats = strchr(repeats, ' ');
+		y.repeat = repeats == NULL ? x.repeat : repeats[1] == 's' &&
+				repeats[2] == 'p' ? 'p' : repeats[1] == 'r' &&
+				repeats[2] == 'o' ? 'o' : repeats[1];
+	}
+	for (i = 0; i < 4; i++)
+		factor[i] = side_factor(slice, width, i);
+	steps = malloc(sizeof(*steps) * 3 * (w + h));
+	if (steps != NULL)
+		bitmap = make_bitmap(w, h, &row, &stride);
+	if (bitmap == NULL) {
+		free(steps);
+		free(b.own);
+		return true;
+	}
+	for (k = 0; k < 3; k++) {
+		static const int along[2][3] = { { TOP, TOP, BOTTOM },
+				{ LEFT, LEFT, RIGHT } };
+		float fx = factor[along[0][k]], fy = factor[along[1][k]];
+
+		if (k == 1 && fx == 0)
+			fx = factor[BOTTOM] > 0 ? factor[BOTTOM] : p->scale;
+		if (k == 1 && fy == 0)
+			fy = factor[RIGHT] > 0 ? factor[RIGHT] : p->scale;
+		across[k] = steps + k * w;
+		down[k] = steps + 3 * w + k * h;
+		border_steps(&x, fx, r.x0, w, across[k]);
+		border_steps(&y, fy, r.y0, h, down[k]);
+	}
+	for (k = 0; k < h; k++, row += stride) {
+		float t = r.y0 + k + .5f - area.y;
+		int line = t < width[TOP] ? 0 : t < area.h - width[BOTTOM] ?
+				1 : 2;
+
+		for (i = 0; i < w; i++) {
+			float u = r.x0 + i + .5f - area.x;
+			int column = u < width[LEFT] ? 0 : u < area.w -
+					width[RIGHT] ? 1 : 2;
+			const struct border_step *sx = &across[line][i];
+			const struct border_step *sy = &down[column][k];
+
+			row[i] = sx->a < 0 || sy->a < 0 || (line == 1 &&
+					column == 1 && fill == false) ? 0 :
+					border_pixel(&b, sx, sy);
+		}
+	}
+	free(steps);
+	free(b.own);
+	return draw_bitmap(p, bitmap, &r, r.x0, r.y0, w, h, BITMAPF_NONE);
+}
+
+/** Get the width of the outline of a box, 0 if there is none. */
+static float outline_width(const struct html_content *c,
+		const struct box *box)
+{
+	css_fixed length = 0;
+	css_unit unit = CSS_UNIT_PX;
+
+	if (css_computed_outline_style(box->style) <= CSS_OUTLINE_STYLE_NONE)
+		return 0;
+	css_computed_outline_width(box->style, &length, &unit);
+	return FIXTOFLT(css_unit_len2device_px(box->style, &c->unit_len_ctx,
+			length, unit));
+}
+
+/** Get the space between a box and its outline. */
+static float outline_offset(const struct html_paint *p)
+{
+	const char *s = value_of(p->box, css_computed_outline_offset);
+
+	if (s != NULL && strcmp(s, "inset") == 0)
+		return -outline_width(p->c, p->box) * p->scale;
+	return s == NULL ? 0 : read_length(p, &s, 0);
+}
+
+/* exported function documented in html/redraw_layers.h */
+bool html_paint_has_outline(const struct box *box)
+{
+	return css_computed_outline_style(box->style) > CSS_OUTLINE_STYLE_NONE;
+}
+
+/* exported function documented in html/redraw_layers.h */
+int html_paint_frame_reach(const struct html_content *c, struct box *box)
+{
+	struct html_paint p = { .c = c, .box = box, .scale = 1 };
+	float width = outline_width(c, box), reach = 0;
+	struct area a;
+	int i;
+
+	if (width > 0)
+		reach = max(0.f, width + outline_offset(&p) + 2);
+	if (value_of(box, css_computed_border_image_source) != NULL) {
+		for (i = 0; i < 4; i++)
+			p.border[i] = box->border[i].width;
+		a = border_area(&p);
+		reach = max(reach, max(max(-a.x, -a.y), max(a.x + a.w, a.y +
+				a.h)) + 1);
+	}
+	return min(reach, 4000.f);
+}
+
+/* exported function documented in html/redraw_layers.h */
+bool html_paint_outline(struct html_paint *p, const struct rect *clip)
+{
+	struct box frame = { .type = BOX_BLOCK, .style = p->box->style };
+	struct html_paint q;
+	struct shadow s = { 0 };
+	struct rect in = p->edge, part[3];
+	float size = outline_width(p->c, p->box) * p->scale;
+	int width = size > 0 ? max(1, (int) size) : 0;
+	int offset = lroundf(outline_offset(p));
+	css_color colour = 0;
+	bool ok = true;
+	int i;
+
+	css_computed_outline_color(p->box->style, &colour);
+	if (width == 0 || colour >> 24 == 0)
+		return true;
+	in.x0 -= offset;
+	in.y0 -= offset;
+	in.x1 += offset;
+	in.y1 += offset;
+	if (in.x0 > in.x1)
+		in.x0 = in.x1 = (in.x0 + in.x1) / 2;
+	if (in.y0 > in.y1)
+		in.y0 = in.y1 = (in.y0 + in.y1) / 2;
+	frame.x = in.x0;
+	frame.y = in.y0;
+	frame.width = in.x1 - in.x0;
+	frame.height = in.y1 - in.y0;
+	for (i = 0; i < 4; i++) {
+		frame.border[i].style = css_computed_outline_style(
+				p->box->style);
+		if (frame.border[i].style == CSS_BORDER_STYLE_AUTO)
+			frame.border[i].style = CSS_BORDER_STYLE_SOLID;
+		frame.border[i].c = colour;
+		frame.border[i].width = width;
+	}
+	find_radii(p);
+	if (p->rounded == false)
+		return p->ctx->plot->clip(p->ctx, clip) == NSERROR_OK &&
+				html_redraw_borders(&frame, 0, 0, frame.width,
+				frame.height, clip, 1, p->ctx);
+	q = *p;
+	q.box = &frame;
+	q.scale = 1;
+	q.again = q.framed = false;
+	q.edge = (struct rect) { in.x0 - width, in.y0 - width, in.x1 + width,
+			in.y1 + width };
+	shadow_radii(p, &s, offset + width);
+	memset(&q.outer, 0, sizeof(q.outer));
+	memcpy(q.outer.radius, s.radius, sizeof(q.outer.radius));
+	q.outer.edge = q.edge;
+	for (i = 0; i < 4; i++)
+		q.border[i] = width;
+	find_corners(&q);
+	corners_save(&q, &q.outer, clip);
+	html_paint_border_parts(&q, clip, part);
+	for (i = 0; i < 3 && ok; i++)
+		if (part[i].x0 < part[i].x1)
+			ok = p->ctx->plot->clip(p->ctx, &part[i]) ==
+					NSERROR_OK && html_redraw_borders(
+					&frame, 0, 0, frame.width,
+					frame.height, &part[i], 1, p->ctx);
+	return html_paint_end(&q, clip) && ok;
 }
 
 /* exported function documented in html/redraw_layers.h */
@@ -2241,4 +2836,49 @@ bool html_paint_is_in_text(const struct box *box)
 	const char *clips = text_of(box, css_computed_background_clip);
 
 	return clips != NULL && strstr(clips, "text") != NULL;
+}
+
+/* exported function documented in html/redraw_layers.h */
+bool html_paint_is_in_border(const struct box *box)
+{
+	const char *clips = text_of(box, css_computed_background_clip);
+
+	return clips != NULL && strstr(clips, "border-area") != NULL;
+}
+
+/* exported function documented in html/redraw_layers.h */
+bool html_paint_border_shape(const struct html_paint *p,
+		const struct rect *clip)
+{
+	struct box frame = { .type = BOX_BLOCK, .style = p->box->style };
+	struct html_paint q = *p;
+	struct rect part[3] = { *clip };
+	int i, count = p->rounded ? 3 : 1;
+	bool ok = true;
+
+	frame.x = p->edge.x0 + p->border[LEFT];
+	frame.y = p->edge.y0 + p->border[TOP];
+	frame.width = p->edge.x1 - p->border[RIGHT] - frame.x;
+	frame.height = p->edge.y1 - p->border[BOTTOM] - frame.y;
+	for (i = 0; i < 4; i++) {
+		frame.border[i] = p->box->border[i];
+		frame.border[i].width = p->border[i];
+		frame.border[i].c = 0xff000000;
+		if (frame.border[i].style > CSS_BORDER_STYLE_DOUBLE)
+			frame.border[i].style = CSS_BORDER_STYLE_SOLID;
+	}
+	q.box = &frame;
+	q.scale = 1;
+	q.again = q.framed = false;
+	if (p->rounded)
+		html_paint_border_parts(&q, clip, part);
+	for (i = 0; i < count && ok; i++)
+		if (part[i].x0 < part[i].x1)
+			ok = p->ctx->plot->clip(p->ctx, &part[i]) ==
+					NSERROR_OK && html_redraw_borders(
+					&frame, 0, 0, frame.width,
+					frame.height, &part[i], 1, p->ctx);
+	for (i = 0; i < 4 && ok && p->rounded; i++)
+		ok = draw_border_corner(&q, i, clip);
+	return ok;
 }

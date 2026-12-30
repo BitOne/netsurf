@@ -29,6 +29,7 @@
  * a few times a second, and they stand still if they would need a layout.
  */
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +89,9 @@ struct easing {
 	int count; /**< number of points */
 	double (*points)[2]; /**< points of linear(): input, output */
 };
+
+/** Most iterations that are added to a value */
+#define MAX_GROWTH 1000
 
 /** A block of keyframes */
 struct frame {
@@ -162,6 +166,10 @@ struct animation {
 	char *made_custom; /**< custom properties the tracks are for */
 	bool paused; /**< paused by animation-play-state */
 	bool waiting; /**< starts with the first layout */
+	bool own_state; /**< a script played or paused it, the styles do not */
+	bool own_frames; /**< a script gave it keyframes */
+	bool own_easing; /**< a script gave it an easing */
+	unsigned int own_numbers; /**< bits of the numbers of a script */
 	bool told; /**< scripts have an object for it */
 	bool finished; /**< scripts were told about the end */
 	bool claimed; /**< used while a list of names is compared */
@@ -804,7 +812,7 @@ static struct moment get_moment(const struct animation *a, double now)
 			fmod(m.iteration, 2) >= 1)
 		reverse = reverse == false;
 	m.progress = reverse ? 1 - simple : simple;
-	if (a->kind != HTML_ANIMATION_CSS)
+	if (a->kind != HTML_ANIMATION_CSS || a->own_easing)
 		m.progress = ease(&a->easing, m.progress, reverse ?
 				m.phase == PHASE_AFTER :
 				m.phase == PHASE_BEFORE);
@@ -1178,6 +1186,105 @@ static void read_names(html_content *c, struct frames *frames)
 	}
 }
 
+/** Replace a unit in a text. Returns a text to free. */
+static char *change_unit(const char *s, const char *from, const char *to)
+{
+	struct text t = { NULL, 0, 0 };
+	size_t length = strlen(from);
+	bool ok = true;
+
+	for (; ok && *s != '\0'; s++) {
+		if (t.length > 0 && isdigit((unsigned char) s[-1]) &&
+				strncmp(s, from, length) == 0) {
+			ok = add_text(&t, to);
+			s += length - 1;
+		} else {
+			ok = add_part(&t, s, 1);
+		}
+	}
+	if (ok == false) {
+		free(t.data);
+		t.data = NULL;
+	}
+	return t.data;
+}
+
+/** Mix two values with a unit that css_interpolate() does not know. It gets
+ * them as angles. Returns a text to free, or NULL. */
+static char *mix_unit(const char *a, const char *b, const char *unit, double p,
+		enum css_mix mix)
+{
+	char *x = change_unit(a, unit, "deg"), *y = change_unit(b, unit, "deg");
+	char *mixed = x == NULL || y == NULL ? NULL : css_interpolate("--", x,
+			y, p, mix, NULL);
+	char *out = mixed == NULL ? NULL : change_unit(mixed, "deg", unit);
+
+	free(x);
+	free(y);
+	free(mixed);
+	return out;
+}
+
+/** Mix two lists of transform functions. Returns a text to free, or NULL. */
+static char *mix_functions(const char *type, const char *a, const char *b,
+		double p, enum css_mix mix, const double size[2])
+{
+	struct text t = { NULL, 0, 0 };
+	char *out;
+
+	if (strchr(type, '|') != NULL || strcmp(a, "none") == 0 ||
+			strcmp(b, "none") == 0)
+		return NULL;
+	if (mix == CSS_MIX_ADD && strstr(type, "list") != NULL) {
+		if (add_text(&t, a) && add_text(&t, " ") && add_text(&t, b))
+			return t.data;
+		free(t.data);
+		return NULL;
+	}
+	out = css_interpolate("--", a, b, p, mix, size);
+	return out != NULL ? out : css_interpolate("transform", a, b, p, mix,
+			size);
+}
+
+/**
+ * Mix two values of a property. A custom property has the kind of value that
+ * its type tells. Returns a text to free, or NULL if there is no way between
+ * the values.
+ */
+static char *mix_values(html_content *c, const char *name, const char *a,
+		const char *b, double p, enum css_mix mix, const double size[2])
+{
+	lwc_string *typed, *syntax = NULL;
+	const char *type;
+	uint32_t i;
+
+	if (strncmp(name, "--", 2) != 0)
+		return css_interpolate(name, a, b, p, mix, size);
+	for (i = 0; css_select_ctx_typed_property(c->select_ctx, i, &typed,
+			&syntax); i++) {
+		if (strcmp(lwc_string_data(typed), name) == 0)
+			break;
+		syntax = NULL;
+	}
+	if (syntax == NULL)
+		return NULL;
+	type = lwc_string_data(syntax);
+	if (strstr(type, "transform") != NULL)
+		return mix_functions(type, a, b, p, mix, size);
+	if (strstr(type, "<time") != NULL)
+		return mix_unit(a, b, "s", p, mix);
+	if (strstr(type, "<resolution") != NULL)
+		return mix_unit(a, b, "dppx", p, mix);
+	if (strstr(type, "integer") != NULL)
+		return css_interpolate("z-index", a, b, p, mix, size);
+	if (strstr(type, "<length") != NULL || strstr(type, "<number") !=
+			NULL || strstr(type, "<percentage") != NULL ||
+			strstr(type, "<color") != NULL ||
+			strstr(type, "<angle") != NULL)
+		return css_interpolate("--", a, b, p, mix, size);
+	return NULL;
+}
+
 /** Add the value of a property at one place to the tracks. */
 static void add_point(struct animation *a, const struct frame *f,
 		const char *name, const char *text)
@@ -1290,6 +1397,7 @@ static void make_tracks(const struct place *p, struct element *e,
 
 /** The state while the values of a pseudo element are computed */
 struct work {
+	html_content *c;
 	struct overlay *out;
 	const css_computed_style *style; /**< style without animations */
 	const css_unit_ctx *ctx;
@@ -1331,7 +1439,7 @@ static char *point_value(struct work *w, const char *name,
 	if (p == NULL || p->text == NULL)
 		return below != NULL ? strdup(below) : NULL;
 	if (p->mix != CSS_MIX_BETWEEN && below != NULL)
-		value = css_interpolate(name, below, p->text, 0, p->mix,
+		value = mix_values(w->c, name, below, p->text, 0, p->mix,
 				w->size);
 	return value != NULL ? value : strdup(p->text);
 }
@@ -1398,11 +1506,33 @@ static char *track_value(struct work *w, const struct track *t, double at,
 		free(p < 0.5 ? b : a);
 		return value;
 	}
-	value = css_interpolate(t->name, a, b, p, CSS_MIX_BETWEEN, w->size);
+	value = mix_values(w->c, t->name, a, b, p, CSS_MIX_BETWEEN, w->size);
 	if (value == NULL)
 		value = strdup(choose_value(t->name, a, b, p));
 	free(a);
 	free(b);
+	return value;
+}
+
+/** Add the end of an animation to a value once for each iteration that is
+ * over. Takes the value and returns a text to free. */
+static char *grow_value(struct work *w, const struct track *t, char *value,
+		double iteration)
+{
+	char *last = point_value(w, t->name, &t->points[t->count - 1]);
+	char *more;
+	int i;
+
+	for (i = 0; i < iteration && i < MAX_GROWTH && value != NULL &&
+			last != NULL; i++) {
+		more = mix_values(w->c, t->name, last, value, 0,
+				CSS_MIX_ACCUMULATE, w->size);
+		if (more == NULL)
+			break;
+		free(value);
+		value = more;
+	}
+	free(last);
 	return value;
 }
 
@@ -1483,7 +1613,7 @@ static void get_size(dom_node *node, double size[2])
 static bool compute(html_content *c, struct element *e, int j,
 		const struct place *p, struct overlay *out)
 {
-	struct work w = { out, e->base->styles[pseudos[j]], &c->unit_len_ctx,
+	struct work w = { c, out, e->base->styles[pseudos[j]], &c->unit_len_ctx,
 			NULL, { 0, 0 } };
 	struct animation *a;
 	struct moment m;
@@ -1516,13 +1646,17 @@ static bool compute(html_content *c, struct element *e, int j,
 			ready &= a->frames == NULL || a->made_custom != NULL;
 			for (i = 0; i < a->track_count; i++) {
 				struct track *t = &a->tracks[i];
+				char *value;
 
 				is_custom = strncmp(t->name, "--", 2) == 0;
 				if (is_custom != (pass == 0) && has_custom)
 					continue;
-				set_entry(out, t->name, track_value(&w, t,
-						m.progress, m.phase ==
-						PHASE_BEFORE), a->kind ==
+				value = track_value(&w, t, m.progress,
+						m.phase == PHASE_BEFORE);
+				if (a->numbers[HTML_ANIMATION_GROWS] != 0)
+					value = grow_value(&w, t, value,
+							m.iteration);
+				set_entry(out, t->name, value, a->kind ==
 						HTML_ANIMATION_TRANSITION);
 			}
 		}
@@ -1689,7 +1823,7 @@ static bool has_longhand(html_content *c, const char *item, const char *name)
 	if (strcmp(item, name) == 0)
 		return true;
 	if (strcmp(item, "all") == 0)
-		return strncmp(name, "--", 2) != 0;
+		return true;
 	if (strncmp(name, "--", 2) == 0 || *item == '-' || (strncmp(item, name,
 			length) != 0 && strncmp(item, "inset", 5) != 0 &&
 			strncmp(item, "gap", 3) != 0) || strlen(item) >
@@ -1791,7 +1925,7 @@ static void start_transition(struct change *g, const char *name,
 	delay = own_time(g->style, "transition-delay", index);
 	if (duration + delay <= 0 || is_animated(g, name))
 		return;
-	middle = css_interpolate(name, from, to, 0.5, CSS_MIX_BETWEEN,
+	middle = mix_values(g->p->c, name, from, to, 0.5, CSS_MIX_BETWEEN,
 			g->size);
 	own_item(g->style, "transition-behavior", "normal", index, item,
 			sizeof(item));
@@ -1881,22 +2015,36 @@ static void update_running(struct change *g, struct css_snapshot *after)
 	free_overlay(&now);
 }
 
-/** Start transitions of custom properties that are named. */
+/** Start the transition of a custom property if it changed. */
+static void change_typed(struct change *g, struct css_snapshot *before,
+		struct css_snapshot *after, const char *name)
+{
+	const char *from = css_snapshot_get(before, name);
+	const char *to = css_snapshot_get(after, name);
+
+	if (from != NULL && to != NULL && strcmp(from, to) != 0)
+		property_changed(g, name, from, to);
+}
+
+/** Start transitions of custom properties that are named, or of those with a
+ * type if all properties are. */
 static void change_custom(struct change *g, struct css_snapshot *before,
 		struct css_snapshot *after)
 {
-	const char *from, *to;
+	lwc_string *name, *syntax;
 	char item[128];
+	uint32_t k;
 	int i;
 
 	for (i = 0; i < g->count; i++) {
 		get_item(g->properties, i, item, sizeof(item));
-		if (strncmp(item, "--", 2) != 0)
+		if (strncmp(item, "--", 2) == 0)
+			change_typed(g, before, after, item);
+		if (strcmp(item, "all") != 0)
 			continue;
-		from = css_snapshot_get(before, item);
-		to = css_snapshot_get(after, item);
-		if (from != NULL && to != NULL && strcmp(from, to) != 0)
-			property_changed(g, item, from, to);
+		for (k = 0; css_select_ctx_typed_property(g->p->c->select_ctx,
+				k, &name, &syntax); k++)
+			change_typed(g, before, after, lwc_string_data(name));
 	}
 }
 
@@ -2026,6 +2174,7 @@ static void set_timing(html_content *c, struct element *e, struct animation *a,
 	double old[HTML_ANIMATION_NUMBERS];
 	char item[512];
 	bool paused;
+	int i;
 
 	memcpy(old, n, sizeof(old));
 	n[HTML_ANIMATION_DELAY] = own_time(style, "animation-delay", index);
@@ -2045,11 +2194,17 @@ static void set_timing(html_content *c, struct element *e, struct animation *a,
 			(*item == 'b') << 1;
 	own_item(style, "animation-timing-function", "ease", index, item,
 			sizeof(item));
-	set_easing(a, item);
+	if (a->own_easing == false)
+		set_easing(a, item);
+	for (i = 0; i < HTML_ANIMATION_NUMBERS; i++)
+		if (a->own_numbers & 1u << i)
+			n[i] = old[i];
 	own_item(style, "animation-play-state", "running", index, item,
 			sizeof(item));
 	paused = *item == 'p';
-	if (paused && a->paused == false) {
+	if (a->own_state) {
+		paused = a->paused;
+	} else if (paused && a->paused == false) {
 		n[HTML_ANIMATION_HOLD] = local_time(a, now);
 		n[HTML_ANIMATION_START] = NAN;
 		a->waiting = false;
@@ -2113,7 +2268,7 @@ static struct element *update_animations(const struct place *p,
 		}
 		a->claimed = true;
 		a->order = i;
-		if (a->frames != frames) {
+		if (a->frames != frames && a->own_frames == false) {
 			frames->refs++;
 			frames_unref(a->frames);
 			a->frames = frames;
@@ -2135,6 +2290,18 @@ static struct element *update_animations(const struct place *p,
 		}
 	}
 	return e;
+}
+
+/** Whether a transition shows an element that the styles hide. */
+static bool is_kept_shown(const struct element *e)
+{
+	const struct animation *a;
+
+	for (a = e != NULL ? e->list : NULL; a != NULL; a = a->next)
+		if (a->kind == HTML_ANIMATION_TRANSITION &&
+				strcmp(a->name, "display") == 0)
+			return true;
+	return false;
 }
 
 /* exported function documented in html/animation.h */
@@ -2192,6 +2359,14 @@ css_select_results *html_animate(html_content *c, dom_node *n,
 		update_transitions(&g, old != NULL ? old->styles[pseudos[j]] :
 				NULL);
 		e = g.e;
+		if (j == 0 && css_computed_display_static(style) ==
+				CSS_DISPLAY_NONE && is_kept_shown(e) == false)
+			for (a = e != NULL ? e->list : NULL; a != NULL;
+					a = next) {
+				next = a->next;
+				if (a->kind == HTML_ANIMATION_TRANSITION)
+					drop_animation(c, e, a, true);
+			}
 		if (j != 0 || css_computed_display_static(style) !=
 				CSS_DISPLAY_NONE)
 			e = update_animations(&p, e, j, g.style);
@@ -3023,7 +3198,7 @@ static struct html_animation_info describe(html_content *c,
 	struct html_animation_info info = { a->id, a->kind, a->name, e->node,
 			a->pseudo, a->numbers, a->easing_text != NULL ?
 			a->easing_text : "linear", m.applies ? m.progress : NAN,
-			m.applies ? m.iteration : NAN };
+			m.applies ? m.iteration : NAN, a->waiting, a->order };
 
 	return info;
 }
@@ -3044,14 +3219,28 @@ bool html_animation_get(html_content *c, int id,
 
 /* exported function documented in html/animation.h */
 bool html_animation_set(html_content *c, int id, const double *numbers,
-		const char *easing, const char *frames)
+		const char *easing, const char *frames, bool played)
 {
 	struct element *e;
 	struct animation *a = find_animation(c, id, &e);
+	int i;
 
 	if (a == NULL)
 		return false;
 	html_animation_now(c);
+	for (i = HTML_ANIMATION_DELAY; i < HTML_ANIMATION_NUMBERS; i++)
+		if (a->numbers[i] != numbers[i])
+			a->own_numbers |= 1u << i;
+	a->own_state |= played;
+	if (a->phase == PHASE_ACTIVE && a->kind == HTML_ANIMATION_CSS &&
+			isnan(numbers[HTML_ANIMATION_START]) &&
+			isnan(numbers[HTML_ANIMATION_HOLD])) {
+		add_event(c, e, a, "animationcancel", get_moment(a,
+				c->animations->now).active_time / 1000);
+		a->phase = PHASE_IDLE;
+	}
+	a->own_easing |= easing != NULL;
+	a->own_frames |= frames != NULL;
 	memcpy(a->numbers, numbers, sizeof(a->numbers));
 	a->waiting = false;
 	a->finished = false;

@@ -141,12 +141,27 @@ bool html_node_is_hover(struct dom_node *node, bool for_style)
 	return hover_node != NULL && is_around(node, hover_node);
 }
 
+/** Whether an element has the focus of a node in its shadow root. */
+static bool delegates(struct dom_node *node, struct dom_node *focus)
+{
+	struct dom_node *root = dom_script_shadow(node);
+	struct dom_node *n = focus;
+
+	if (root == NULL || (dom_script_shadow_kind(root) &
+			DOM_SCRIPT_DELEGATES_FOCUS) == 0)
+		return false;
+	while (n != NULL && n != root)
+		n = dom_script_outer(n);
+	return n != NULL;
+}
+
 /* exported function documented in html/events.h */
 bool html_node_is_focus(struct dom_node *node, bool for_style)
 {
 	if (for_style)
 		ask(node);
-	return node == focus_node && html_node_is_connected(node);
+	return focus_node != NULL && html_node_is_connected(node) &&
+			(node == focus_node || delegates(node, focus_node));
 }
 
 /* exported function documented in html/events.h */

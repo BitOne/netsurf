@@ -1313,6 +1313,9 @@ void nscss_dump_computed_style(FILE *stream, const css_computed_style *style,
 	case CSS_OUTLINE_STYLE_OUTSET:
 		fprintf(stream, "outline-style: outset ");
 		break;
+	case CSS_OUTLINE_STYLE_AUTO:
+		fprintf(stream, "outline-style: auto ");
+		break;
 	default:
 		break;
 	}

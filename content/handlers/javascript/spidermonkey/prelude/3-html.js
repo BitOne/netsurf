@@ -133,6 +133,37 @@ html("HTMLTemplateElement", "template", {}, {
 				d.content.appendChild(this.firstChild);
 		}
 		return d.content;
+	},
+	get shadowRootMode() {
+		const v = (this.getAttribute("shadowrootmode") ?? "")
+			.toLowerCase();
+		return v === "open" || v === "closed" ? v : "";
+	},
+	set shadowRootMode(v) { this.setAttribute("shadowrootmode", v); },
+	get shadowRootDelegatesFocus() {
+		return this.hasAttribute("shadowrootdelegatesfocus");
+	},
+	set shadowRootDelegatesFocus(v) {
+		this.toggleAttribute("shadowrootdelegatesfocus", !!v);
+	},
+	get shadowRootSlotAssignment() {
+		return (this.getAttribute("shadowrootslotassignment") ?? "")
+			.toLowerCase() === "manual" ? "manual" : "named";
+	},
+	set shadowRootSlotAssignment(v) {
+		this.setAttribute("shadowrootslotassignment", v);
+	},
+	get shadowRootClonable() {
+		return this.hasAttribute("shadowrootclonable");
+	},
+	set shadowRootClonable(v) {
+		this.toggleAttribute("shadowrootclonable", !!v);
+	},
+	get shadowRootSerializable() {
+		return this.hasAttribute("shadowrootserializable");
+	},
+	set shadowRootSerializable(v) {
+		this.toggleAttribute("shadowrootserializable", !!v);
 	}
 });
 html("HTMLSlotElement", "slot", { text: "name" }, {
@@ -143,7 +174,7 @@ html("HTMLSlotElement", "slot", { text: "name" }, {
 		return this.assignedNodes(options).filter(n => n.nodeType ===
 			1);
 	},
-	assign() {}
+	assign(...nodes) { assignSlot(this, nodes); }
 });
 
 /** Members of links. */
@@ -191,7 +222,12 @@ html("HTMLLinkElement", "link", { url: "href", text: "crossOrigin rel media " +
 	"integrity hreflang type as rev target charset sizes" }, {
 	get sheet() { return sheetOf(this); },
 	get disabled() { return this.hasAttribute("disabled"); },
-	set disabled(v) { this.toggleAttribute("disabled", !!v); }
+	set disabled(v) {
+		if (!v && this.disabled)
+			$.enableLink(this);
+		this.toggleAttribute("disabled", !!v);
+		sheetOf(this);
+	}
 });
 html("HTMLStyleElement", "style", { text: "media type" }, {
 	get sheet() { return sheetOf(this); },
@@ -928,7 +964,12 @@ function frameNamed(name) {
 
 /** Send a click and do what the element does on a click. */
 function clickElement(target, e) {
-	const box = target.closest("input");
+	const from = target.nodeType === 1 ? target : target.parentElement;
+	const near = from && from.closest("a[href],area[href],button,input," +
+		"label,summary");
+	const active = e.bubbles || near === target ? near : null;
+	const box = active !== null && active.localName === "input" &&
+		!active.disabled ? active : null;
 	const type = box ? box.type : "";
 	let undo = null;
 	if (type === "checkbox") {
@@ -944,10 +985,14 @@ function clickElement(target, e) {
 				old.checked = true;
 		};
 	}
-	if (!dispatchEvent(target, e)) {
-		if (undo !== null)
+	let sent = false;
+	try {
+		if (!dispatchEvent(target, e))
+			return false;
+		sent = true;
+	} finally {
+		if (!sent && undo !== null)
 			undo();
-		return false;
 	}
 	if (undo !== null) {
 		if (box.isConnected) {
@@ -956,8 +1001,6 @@ function clickElement(target, e) {
 		}
 		return true;
 	}
-	const active = target.closest("a[href],area[href],button,input," +
-		"label,summary");
 	if (active === null || active.disabled || !active.isConnected)
 		return true;
 	switch (active.localName) {
@@ -1091,20 +1134,303 @@ class SVGElement extends Element {
 }
 defineHandlers(SVGElement.prototype, HANDLERS);
 class SVGGraphicsElement extends SVGElement {
-	getBBox() { return this.getBoundingClientRect(); }
-	getCTM() { return null; }
-	getScreenCTM() { return null; }
+	getBBox() {
+		const box = svgBox(this) ?? [0, 0, 0, 0];
+		return new DOMRect(box[0], box[1], box[2] - box[0],
+			box[3] - box[1]);
+	}
+	getCTM() { return svgMatrixOf(this, false); }
+	getScreenCTM() { return svgMatrixOf(this, true); }
 }
 class SVGSVGElement extends SVGGraphicsElement {
 	createSVGRect() { return new DOMRect(); }
+	createSVGPoint() { return new DOMPoint(); }
+	createSVGMatrix() { return new DOMMatrix(); }
 }
+
+/** Get the size of the view of an svg element and the place of its content. */
+function svgView(e) {
+	const r = $.rect(e);
+	if (!(e instanceof SVGElement) && (r === null || r[2] === 0)) {
+		const [w, h] = $.windowSize();
+		return { w, h, m: [1, 0, 0, 1, 0, 0] };
+	}
+	const inner = r === null || r[2] === 0;
+	const part = (name, whole) => /%\s*$/.test(e.getAttribute(name)) ||
+		!e.hasAttribute(name) ? whole : svgLength(e, name);
+	const above = inner ? svgView(e.ownerSVGElement ?? document.body) :
+		null;
+	const w = inner ? part("width", above.w) : r[2] - r[5] - r[7] - r[9] -
+		r[11];
+	const box = (e.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/)
+		.map(Number);
+	const h = !inner ? r[3] - r[4] - r[6] - r[8] - r[10] :
+		part("height", r === null ? above.h : box[2] > 0 ? w * box[3] /
+		box[2] : 150);
+	const x = r === null ? svgLength(e, "x") : 0;
+	const y = r === null ? svgLength(e, "y") : 0;
+	if (box.length !== 4 || !box.every(Number.isFinite) || !(box[2] > 0 &&
+			box[3] > 0))
+		return { w, h, m: [1, 0, 0, 1, x, y] };
+	const how = /^\s*(none|x(Min|Mid|Max)Y(Min|Mid|Max))(?:\s+(meet|slice))?/
+		.exec(e.getAttribute("preserveAspectRatio") ?? "") ??
+		[, "", "Mid", "Mid"];
+	let kx = w / box[2], ky = h / box[3];
+	if (how[1] !== "none")
+		kx = ky = how[4] === "slice" ? Math.max(kx, ky) :
+			Math.min(kx, ky);
+	const at = { Min: 0, Mid: 0.5, Max: 1 };
+	return { w: box[2], h: box[3], m: [kx, 0, 0, ky,
+		x - box[0] * kx + (w - box[2] * kx) * (at[how[2]] ?? 0),
+		y - box[1] * ky + (h - box[3] * ky) * (at[how[3]] ?? 0)] };
+}
+
+/** Get the matrix of the transform of an element of a drawing. */
+function svgTransform(e) {
+	const text = e.isConnected ? getComputedStyle(e).transform : "none";
+	const own = text && text !== "none" ? text :
+		(e.getAttribute("transform") ?? "").replace(
+		/(rotate\()\s*([-+.\de]+)[\s,]+([-+.\de]+)[\s,]+([-+.\de]+)\s*\)/gi,
+		"translate($3 $4) rotate($2) translate(-$3 -$4)");
+	const m = new DOMMatrix();
+	for (const [, name, list] of own.matchAll(/(\w+)\s*\(([^)]*)\)/g)) {
+		const v = list.trim().split(/[\s,]+/).map(s =>
+			parseFloat(s.replace(/^--/, "")));
+		switch (name) {
+		case "matrix":
+			m.multiplySelf(new DOMMatrix(v));
+			break;
+		case "translate":
+			m.translateSelf(v[0], v[1] ?? 0);
+			break;
+		case "scale":
+			m.scaleSelf(v[0], v[1] ?? v[0]);
+			break;
+		case "rotate":
+			m.rotateSelf(v[0]);
+			break;
+		case "skewX":
+			m.skewXSelf(v[0]);
+			break;
+		case "skewY":
+			m.skewYSelf(v[0]);
+			break;
+		}
+	}
+	return [m.a, m.b, m.c, m.d, m.e, m.f];
+}
+
+/** Get the matrix from an element to its view, or to the window. */
+function svgMatrixOf(e, screen) {
+	if (!e.isConnected)
+		return null;
+	let m = [1, 0, 0, 1, 0, 0];
+	for (let n = e; n instanceof SVGElement; n = n.parentElement) {
+		if (n.localName === "svg") {
+			m = flatProduct(svgView(n).m, m);
+			const r = $.rect(n);
+			if (r !== null) {
+				const at = $.bounds(n);
+				return new DOMMatrix(screen ? flatProduct(
+					[1, 0, 0, 1, at[0] + r[7] + r[11],
+					at[1] + r[4] + r[8]], m) : m);
+			}
+			if (!screen)
+				return new DOMMatrix(m);
+		} else
+			m = flatProduct(svgTransform(n), m);
+	}
+	return null;
+}
+
+/** Make a box around some boxes with a matrix for each. */
+function svgUnion(parts) {
+	const out = [Infinity, Infinity, -Infinity, -Infinity];
+	for (const [b, m] of parts)
+		for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]],
+				[b[2], b[3]]]) {
+			const u = m[0] * x + m[2] * y + m[4];
+			const v = m[1] * x + m[3] * y + m[5];
+			out[0] = Math.min(out[0], u);
+			out[1] = Math.min(out[1], v);
+			out[2] = Math.max(out[2], u);
+			out[3] = Math.max(out[3], v);
+		}
+	return out[0] > out[2] ? null : out;
+}
+
+/** The "use" elements whose boxes are being found */
+const usedNow = new Set();
+
+/** Get the box of an element of a drawing in its own space, or null. */
+function svgBox(e) {
+	const n = name => svgLength(e, name);
+	switch (e.localName) {
+	case "rect":
+	case "image":
+	case "foreignObject":
+		return [n("x"), n("y"), n("x") + n("width"),
+			n("y") + n("height")];
+	case "circle":
+	case "ellipse": {
+		const rx = e.localName === "circle" ? n("r") : n("rx");
+		const ry = e.localName === "circle" ? n("r") : n("ry");
+		return [n("cx") - rx, n("cy") - ry, n("cx") + rx, n("cy") + ry];
+	}
+	case "line":
+		return [Math.min(n("x1"), n("x2")), Math.min(n("y1"), n("y2")),
+			Math.max(n("x1"), n("x2")), Math.max(n("y1"), n("y2"))];
+	case "polygon":
+	case "polyline": {
+		const v = (e.getAttribute("points") ?? "").trim()
+			.split(/[\s,]+/).map(Number);
+		const x = v.filter((_, i) => i % 2 === 0);
+		const y = v.filter((_, i) => i % 2 === 1);
+		return y.length === 0 ? null : [Math.min(...x), Math.min(...y),
+			Math.max(...x), Math.max(...y)];
+	}
+	case "path": {
+		const path = new PathData();
+		addSvgPath(path, e.getAttribute("d") ?? "");
+		return path.n === 0 ? null : svgPathBox(path.p.subarray(0,
+			path.n));
+	}
+	case "text":
+	case "tspan":
+		return svgTextBox(e);
+	case "use": {
+		const name = e.getAttribute("href") ??
+			e.getAttribute("xlink:href") ?? "";
+		const to = name.startsWith("#") ?
+			e.ownerDocument.getElementById(name.slice(1)) : null;
+		if (!(to instanceof SVGElement) || usedNow.has(e))
+			return null;
+		usedNow.add(e);
+		let box;
+		try {
+			box = svgBox(to);
+		} finally {
+			usedNow.delete(e);
+		}
+		return box && svgUnion([[box, flatProduct([1, 0, 0, 1, n("x"),
+			n("y")], svgTransform(to))]]);
+	}
+	case "svg":
+	case "g":
+	case "a":
+	case "switch":
+		return svgUnion([...e.children].filter(c => c instanceof
+			SVGGraphicsElement && c.localName !== "defs").map(c =>
+			[svgBox(c), c.localName === "svg" ? svgView(c).m :
+			svgTransform(c)]).filter(p => p[0] !== null));
+	}
+	return null;
+}
+
+/** Get the exact box of a path, with the turning points of its curves. */
+function svgPathBox(p) {
+	const out = [Infinity, Infinity, -Infinity, -Infinity];
+	const add = (x, y) => {
+		out[0] = Math.min(out[0], x);
+		out[1] = Math.min(out[1], y);
+		out[2] = Math.max(out[2], x);
+		out[3] = Math.max(out[3], y);
+	};
+	let x = 0, y = 0;
+	for (let i = 0; i < p.length;) {
+		const kind = p[i++];
+		if (kind === 1)
+			continue;
+		if (kind === 3) {
+			const v = [x, y, ...p.subarray(i, i + 6)];
+			const at = (k, t) => (1 - t) ** 3 * v[k] + 3 * t *
+				(1 - t) ** 2 * v[k + 2] + 3 * t * t * (1 - t) *
+				v[k + 4] + t ** 3 * v[k + 6];
+			for (const k of [0, 1]) {
+				const a = v[k + 6] - 3 * v[k + 4] + 3 * v[k + 2] -
+					v[k];
+				const b = 2 * (v[k + 4] - 2 * v[k + 2] + v[k]);
+				const c = v[k + 2] - v[k];
+				const d = Math.sqrt(b * b - 4 * a * c);
+				for (const t of Math.abs(a) < 1e-9 ? [-c / b] :
+						[(-b + d) / 2 / a, (-b - d) / 2 / a])
+					if (t > 0 && t < 1)
+						add(at(0, t), at(1, t));
+			}
+			i += 4;
+		}
+		add(x = p[i], y = p[i + 1]);
+		i += 2;
+	}
+	return out[0] > out[2] ? null : out;
+}
+
+/** Get the box of a text of a drawing. */
+function svgTextBox(e) {
+	const text = e.textContent.trim();
+	if (text === "" || !e.isConnected)
+		return null;
+	const s = getComputedStyle(e);
+	const size = parseFloat(s.fontSize) || 16;
+	const families = s.fontFamily.split(",").map(f => f.trim()
+		.replace(/^["']|["']$/g, "") + "\n").join("");
+	const [width, ascent, descent] = $.canvasMeasure(e, families, size,
+		+s.fontWeight || 400, s.fontStyle === "italic" ? 1 : 0, 0, 0, 0,
+		text.replace(/\s+/g, " "));
+	const own = e.hasAttribute("x") || e.localName === "text" ? e :
+		e.parentElement;
+	const x = svgLength(own, "x") + svgLength(e, "dx") - width *
+		({ middle: 0.5, end: 1 }[s.textAnchor] ?? 0);
+	const y = svgLength(own, "y") + svgLength(e, "dy");
+	return [x, y - ascent, x + width, y + descent];
+}
+
+/** Get the place of an element of a drawing in the window, or null. */
+function svgBounds(e) {
+	if (!(e instanceof SVGGraphicsElement) || !e.isConnected)
+		return null;
+	const box = svgBox(e), m = box && svgMatrixOf(e, true);
+	if (!m)
+		return null;
+	if (e instanceof SVGGeometryElement) {
+		const s = getComputedStyle(e);
+		const more = s.stroke === "none" ? 0 :
+			parseFloat(s.strokeWidth) / 2 || 0;
+		box[0] -= more;
+		box[1] -= more;
+		box[2] += more;
+		box[3] += more;
+	}
+	const r = svgUnion([[box, [m.a, m.b, m.c, m.d, m.e, m.f]]]);
+	return [r[0], r[1], r[2] - r[0], r[3] - r[1]];
+}
+
 /** Read a length of SVG in pixels. */
 function svgLength(e, name) {
 	const m = /^\s*([-+]?[\d.]+(?:e[-+]?\d+)?)\s*([a-z%]*)/i.exec(
 		e.getAttribute(name) || "");
-	const units = { in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72,
-		pc: 16, em: 16, ex: 8 };
-	return m === null ? 0 : m[1] * (units[m[2].toLowerCase()] || 1);
+	if (m === null)
+		return 0;
+	const unit = m[2].toLowerCase();
+	const units = { "": 1, px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4,
+		pt: 96 / 72, pc: 16 };
+	if (units[unit] !== undefined)
+		return m[1] * units[unit];
+	if (unit === "%") {
+		const view = e.ownerSVGElement;
+		if (view === null || !e.isConnected)
+			return 0;
+		const { w, h } = svgView(view);
+		return m[1] / 100 * (/^(x|w|cx|rx|dx)/.test(name) ? w :
+			/^(y|h|cy|ry|dy)/.test(name) ? h :
+			Math.hypot(w, h) / Math.SQRT2);
+	}
+	const size = of => of !== null && of.isConnected && parseFloat(
+		getComputedStyle(of).fontSize) || 16;
+	const view = $.windowSize();
+	return m[1] * ({ vw: view[0] / 100, vh: view[1] / 100,
+		rem: unit === "rem" ? size(document.documentElement) : 0
+		}[unit] ?? size(e) * (unit === "em" ? 1 : 0.5));
 }
 
 /** Define the lengths of a kind of SVG element. */

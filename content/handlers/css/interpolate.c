@@ -2397,8 +2397,8 @@ char *css_interpolate(const char *name, const char *a, const char *b, double p,
 	bool ok = false;
 	FILE *f;
 
-	if (isfinite(p) == false || strncmp(name, "--", 2) == 0 ||
-			in_list(" background-image mask-image list-style-image content "
+	if (isfinite(p) == false || in_list(
+			" background-image mask-image list-style-image content "
 			"font-family grid-template-areas quotes cursor "
 			"counter-reset counter-increment "
 			"font-feature-settings ", name))
