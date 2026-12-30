@@ -473,11 +473,9 @@ static void stick(html_content *c, struct box *box)
 		}
 		in.x0 -= box_scroll_x(b);
 		in.y0 -= box_scroll_y(b);
-		in.x1 = max(in.x1, x + b->descendant_x1 -
-				b->border[RIGHT].width - b->padding[RIGHT]) -
+		in.x1 = max(in.x1, x + b->extent.x1 - b->padding[RIGHT]) -
 				box_scroll_x(b);
-		in.y1 = max(in.y1, y + b->descendant_y1 -
-				b->border[BOTTOM].width - b->padding[BOTTOM]) -
+		in.y1 = max(in.y1, y + b->extent.y1 - b->padding[BOTTOM]) -
 				box_scroll_y(b);
 	}
 	for (i = 0; i < 4; i++)

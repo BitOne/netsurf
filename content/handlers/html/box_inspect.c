@@ -1370,9 +1370,9 @@ void box_scroll_back(const struct box *box, int *x, int *y)
 	if (box->scrolls_back == false)
 		return;
 	if (css_computed_overflow_x(box->style) != CSS_OVERFLOW_VISIBLE)
-		*x = -box->descendant_x0 - box->border[LEFT].width;
+		*x = max(0, -box->extent.x0);
 	if (css_computed_overflow_y(box->style) != CSS_OVERFLOW_VISIBLE)
-		*y = -box->descendant_y0 - box->border[TOP].width;
+		*y = max(0, -box->extent.y0);
 }
 
 
@@ -1445,14 +1445,12 @@ void box_scroll_limit(const struct box *box, int *x, int *y)
 		return;
 	if (box_overflow_x(box) != CSS_OVERFLOW_VISIBLE &&
 			box_overflow_x(box) != CSS_OVERFLOW_CLIP)
-		*x = max(0, box->descendant_x1 - box->padding[LEFT] -
-				box->width - box->padding[RIGHT] -
-				box->border[RIGHT].width);
+		*x = max(0, box->extent.x1 - box->padding[LEFT] -
+				box->width - box->padding[RIGHT]);
 	if (box_overflow_y(box) != CSS_OVERFLOW_VISIBLE &&
 			box_overflow_y(box) != CSS_OVERFLOW_CLIP)
-		*y = max(0, box->descendant_y1 - box->padding[TOP] -
-				box->height - box->padding[BOTTOM] -
-				box->border[BOTTOM].width);
+		*y = max(0, box->extent.y1 - box->padding[TOP] -
+				box->height - box->padding[BOTTOM]);
 }
 
 
@@ -1488,8 +1486,7 @@ bool box_vscrollbar_present(const struct box * const box)
 	}
 	return box->padding[TOP] +
 		box->height +
-		box->padding[BOTTOM] +
-		box->border[BOTTOM].width < box->descendant_y1;
+		box->padding[BOTTOM] < box->extent.y1;
 }
 
 
@@ -1505,8 +1502,7 @@ bool box_hscrollbar_present(const struct box * const box)
 	}
 	return box->padding[LEFT] +
 		box->width +
-		box->padding[RIGHT] +
-		box->border[RIGHT].width < box->descendant_x1;
+		box->padding[RIGHT] < box->extent.x1;
 }
 
 

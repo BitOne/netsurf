@@ -1095,6 +1095,22 @@ box_iframe(dom_node *n,
 	return true;
 }
 
+/** Count how many of its width and its height the style of an image gives. */
+static int box_image_sizes(const struct box *box)
+{
+	css_fixed width = 0, height = 0;
+	css_unit wunit = CSS_UNIT_PX, hunit = CSS_UNIT_PX;
+
+	if (box->style == NULL)
+		return 0;
+	return (css_computed_width(box->style, &width, &wunit) ==
+			CSS_WIDTH_SET &&
+			css_unit_has_percent(width, wunit) == false) +
+			(css_computed_height(box->style, &height, &hunit) ==
+			CSS_HEIGHT_SET &&
+			css_unit_has_percent(height, hunit) == false);
+}
+
 
 /**
  * Embedded image [13.2].
@@ -1109,12 +1125,7 @@ box_image(dom_node *n,
 	dom_string *s;
 	dom_exception err;
 	nsurl *url;
-	enum css_width_e wtype;
-	enum css_height_e htype;
-	css_fixed width = 0, height = 0;
 	float density;
-	css_unit wunit = CSS_UNIT_PX;
-	css_unit hunit = CSS_UNIT_PX;
 
 	if (box->style && ns_computed_display(box->style,
 			box_is_root(n)) == CSS_DISPLAY_NONE)
@@ -1146,8 +1157,11 @@ box_image(dom_node *n,
 
 	/* get image URL */
 	s = html_image_source(content, n, &density);
-	if (s == NULL)
+	if (s == NULL) {
+		if (box->text == NULL && box_image_sizes(box) == 2)
+			box->flags |= IS_REPLACED | REPLACE_DIM;
 		return true;
+	}
 	box->density = density == 1 ? 0 : density;
 
 	if (box_extract_link(content, s, content->base_url, &url) == false) {
@@ -1166,20 +1180,13 @@ box_image(dom_node *n,
 			html_fetch_object(content, url, box, image_types,
 			false);
 
-	wtype = css_computed_width(box->style, &width, &wunit);
-	htype = css_computed_height(box->style, &height, &hunit);
-
-	if (wtype == CSS_WIDTH_SET &&
-	    css_unit_has_percent(width, wunit) == false &&
-	    htype == CSS_HEIGHT_SET &&
-	    css_unit_has_percent(height, hunit) == false) {
+	if (box_image_sizes(box) == 2) {
 		/* We know the dimensions the image will be shown at
 		 * before it's fetched. */
 		box->flags |= REPLACE_DIM;
 	} else if (box->object == NULL && html_object_has_failed(content,
 			url) == false &&
-			((wtype == CSS_WIDTH_SET && css_unit_has_percent(width, wunit) == false) ||
-			(htype == CSS_HEIGHT_SET && css_unit_has_percent(height, hunit) == false))) {
+			box_image_sizes(box) == 1) {
 		box->flags |= REPLACE_DIM | PART_DIM;
 	}
 	nsurl_unref(url);

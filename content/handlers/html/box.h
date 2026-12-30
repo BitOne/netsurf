@@ -31,6 +31,8 @@
 #include <stdbool.h>
 #include <libcss/libcss.h>
 
+#include "netsurf/types.h"
+
 #include "content/handlers/css/utils.h"
 
 struct content;
@@ -40,7 +42,6 @@ struct html_content;
 struct nsurl;
 struct dom_node;
 struct dom_string;
-struct rect;
 
 #define UNKNOWN_WIDTH INT_MAX
 #define UNKNOWN_MAX_WIDTH INT_MAX
@@ -442,6 +443,17 @@ struct box {
 	int descendant_y0;  /**< top edge of descendants */
 	int descendant_x1;  /**< right edge of descendants */
 	int descendant_y1;  /**< bottom edge of descendants */
+
+	/**
+	 * What can be scrolled into view: the padding box and the boxes that
+	 * hang out of it, relative to the x,y coordinates of the box. It has
+	 * no room for letters above their line, the descendant edges have.
+	 */
+	struct rect extent;
+
+	/** End of the content of a block with its last margin, from the edge
+	 * of the padding where the blocks start. */
+	int flow_end;
 
 	/**
 	 * Margin: TOP, RIGHT, BOTTOM, LEFT.

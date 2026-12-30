@@ -73,6 +73,7 @@
 #include "html/form_internal.h"
 #include "html/html.h"
 #include "html/layers.h"
+#include "html/layout.h"
 #include "html/layout_contain.h"
 #include "html/private.h"
 #include "html/rebuild.h"
@@ -981,6 +982,7 @@ static bool rect_of(struct host_node *n, int out[24])
 	struct box *box, *b;
 	html_content *c = host_content(n);
 	int x, y, i, sx = 0, sy = 0, area[4];
+	enum box_side start[2];
 
 	memset(out, 0, 24 * sizeof(int));
 	box = box_for_node(N(n));
@@ -1025,24 +1027,14 @@ static bool rect_of(struct host_node *n, int out[24])
 	out[23] = box_bar_height(box);
 	out[12] = out[2] - out[4 + LEFT] - out[4 + RIGHT];
 	out[13] = out[3] - out[4 + TOP] - out[4 + BOTTOM];
-	out[12] = box->descendant_x1 > out[12] + out[4 + RIGHT] ?
-			box->descendant_x1 : out[12] - out[22];
-	out[13] = box->descendant_y1 > out[13] + out[4 + BOTTOM] ?
-			box->descendant_y1 : out[13] - out[23];
-	box_scroll_limit(box, &x, &y);
-	if (box->scrolls_back) {
-		int back_x, back_y;
-
-		box_scroll_back(box, &back_x, &back_y);
-		x += back_x;
-		y += back_y;
-	}
-	if (x > 0)
-		out[12] = x + out[2] - out[4 + LEFT] - out[4 + RIGHT] -
-				out[22];
-	if (y > 0)
-		out[13] = y + out[3] - out[4 + TOP] - out[4 + BOTTOM] -
-				out[23];
+	start[0] = LEFT;
+	start[1] = TOP;
+	if (box->style != NULL)
+		layout_scroll_starts(box, start);
+	out[12] = max(out[12], start[0] == RIGHT ? out[12] - box->extent.x0 :
+			box->extent.x1) - out[22];
+	out[13] = max(out[13], start[1] == BOTTOM ? out[13] - box->extent.y0 :
+			box->extent.y1) - out[23];
 	out[14] = box_scroll_x(box);
 	out[15] = box_scroll_y(box);
 	if (box->gadget != NULL && box->gadget->type == GADGET_TEXTAREA) {

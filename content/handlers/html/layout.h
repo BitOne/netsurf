@@ -28,6 +28,8 @@
 #ifndef NETSURF_HTML_LAYOUT_H
 #define NETSURF_HTML_LAYOUT_H
 
+#include "html/box.h"
+
 struct box;
 struct html_content;
 struct gui_layout_table;
@@ -44,5 +46,14 @@ bool layout_document(struct html_content *content, int width, int height);
 
 /** Forget the remembered layouts of a box whose content changed. */
 void layout_forget(struct box *box);
+
+/**
+ * Find the sides where the content of a box starts, it can be scrolled away
+ * from there.
+ *
+ * \param box    box with a style
+ * \param start  updated to LEFT or RIGHT, and TOP or BOTTOM
+ */
+void layout_scroll_starts(const struct box *box, enum box_side start[2]);
 
 #endif

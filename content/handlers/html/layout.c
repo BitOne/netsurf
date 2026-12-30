@@ -2866,6 +2866,8 @@ static void layout_note_scrollbars(html_content *content, struct box *box)
 			box_hscrollbar_present(box))
 		bars |= HAS_BAR_X;
 	if (box_overflow_y(box) == CSS_OVERFLOW_AUTO &&
+			box->padding[TOP] + box->height + box->padding[BOTTOM]
+			> layout_bar(box, BOTTOM) &&
 			box_vscrollbar_present(box))
 		bars |= HAS_BAR_Y;
 	if (bars != (box->flags & (HAS_BAR_X | HAS_BAR_Y))) {
@@ -5738,6 +5740,7 @@ bool layout_block_context(
 
 	/* Account for bottom margin of last contained block */
 	cy += max_pos_margin - max_neg_margin;
+	block->flow_end = cy;
 
 	/* Increase height to contain any floats inside (CSS 2.1 10.6.7). */
 	for (box = block->multicol != NULL && strip == false ? NULL :
@@ -5751,6 +5754,7 @@ bool layout_block_context(
 	if (strip)
 		return columns_end_run(content, cy, NULL);
 	layout_clamp_lines(block, &cy);
+	block->flow_end = min(block->flow_end, cy);
 	used = cy - block->padding[TOP];
 	layout_ratio_grow(block, cy - block->padding[TOP]);
 	if (block->height == AUTO) {
@@ -7073,8 +7077,113 @@ layout_get_box_bbox(
 }
 
 
+/** Whether a box can be scrolled in a direction, by scripts at least. */
+static bool layout_scrolls(uint8_t overflow)
+{
+	return overflow != CSS_OVERFLOW_VISIBLE &&
+			overflow != CSS_OVERFLOW_CLIP;
+}
+
+/** Get the padding box of a box, relative to its place. */
+static struct rect layout_padding_area(const struct box *box)
+{
+	return (struct rect) { 0, 0, box->padding[LEFT] + box->width +
+			box->padding[RIGHT], box->padding[TOP] + box->height +
+			box->padding[BOTTOM] };
+}
+
+/** Make an area reach over another one, unless one has no size at all. */
+static void layout_join_area(struct rect *area, const struct rect *more)
+{
+	if (more->x0 >= more->x1 && more->y0 >= more->y1)
+		return;
+	if (area->x0 >= area->x1 && area->y0 >= area->y1) {
+		*area = *more;
+		return;
+	}
+	area->x0 = min(area->x0, more->x0);
+	area->y0 = min(area->y0, more->y0);
+	area->x1 = max(area->x1, more->x1);
+	area->y1 = max(area->y1, more->y1);
+}
+
 /**
- * Apply changes to box descendant_[xy][01] values due to given child.
+ * Find the area of a box with what is seen outside of it.
+ *
+ * \param  unit_len_ctx  Length conversion context
+ * \param  child  the box
+ * \param  all    the area that the box and its descendants cover, updated to
+ *                what is seen of that around the box
+ * \param  own    the area of the box alone
+ */
+static void layout_seen_area(const css_unit_ctx *unit_len_ctx,
+		struct box *child, struct rect *all, const struct rect *own)
+{
+	const struct rect inner = *all;
+	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
+	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
+	int m[4];
+
+	if ((child->object && content_get_type(child->object) ==
+			CONTENT_HTML) || layout_contain_layout(child)) {
+		*all = *own;
+		return;
+	}
+	if (child->style == NULL)
+		return;
+	overflow_x = box_overflow_x(child);
+	overflow_y = box_overflow_y(child);
+	if (overflow_x != CSS_OVERFLOW_VISIBLE) {
+		all->x0 = own->x0;
+		all->x1 = own->x1;
+	}
+	if (overflow_y != CSS_OVERFLOW_VISIBLE) {
+		all->y0 = own->y0;
+		all->y1 = own->y1;
+	}
+	if (box_clip_margin(unit_len_ctx, child, m) == false)
+		return;
+	if (overflow_x == CSS_OVERFLOW_CLIP) {
+		all->x0 = min(all->x0, max(-m[LEFT], inner.x0));
+		all->x1 = max(all->x1, min(m[RIGHT] + child->padding[LEFT] +
+				child->width + child->padding[RIGHT],
+				inner.x1));
+	}
+	if (overflow_y == CSS_OVERFLOW_CLIP) {
+		all->y0 = min(all->y0, max(-m[TOP], inner.y0));
+		all->y1 = max(all->y1, min(m[BOTTOM] + child->padding[TOP] +
+				child->height + child->padding[BOTTOM],
+				inner.y1));
+	}
+}
+
+/** Whether an area in a box that scrolls is before the start of its content,
+ * where scrolling never gets. */
+static bool layout_is_out_of_reach(const struct box *box,
+		const struct rect *area)
+{
+	enum box_side start[2];
+
+	if (box->style == NULL || (box->parent != NULL &&
+			layout_scrolls(box_overflow_x(box)) == false &&
+			layout_scrolls(box_overflow_y(box)) == false) ||
+			(area->x1 > 0 && area->y1 > 0 && box->mode == 0 &&
+			css_computed_direction(box->style) !=
+			CSS_DIRECTION_RTL && lh__box_is_flex_container(box) ==
+			false))
+		return false;
+	layout_scroll_starts(box, start);
+	return (start[0] == LEFT ? area->x1 <= 0 : area->x0 >=
+			box->padding[LEFT] + box->width +
+			box->padding[RIGHT]) ||
+			(start[1] == TOP ? area->y1 <= 0 : area->y0 >=
+			box->padding[TOP] + box->height +
+			box->padding[BOTTOM]);
+}
+
+/**
+ * Apply changes to the descendant_[xy][01] values and the extent of a box due
+ * to given child.
  *
  * \param  unit_len_ctx  Length conversion context
  * \param  box      box to update
@@ -7090,90 +7199,57 @@ layout_update_descendant_bbox(
 		int off_x,
 		int off_y)
 {
-	int child_desc_x0, child_desc_y0, child_desc_x1, child_desc_y1;
-	int m[4];
+	struct rect own, all = { child->descendant_x0, child->descendant_y0,
+			child->descendant_x1, child->descendant_y1 };
+	double side[4];
 
 	/* get coordinates of child relative to box */
 	int child_x = child->x - off_x;
 	int child_y = child->y - off_y;
 
-	bool html_object = (child->object &&
-			content_get_type(child->object) == CONTENT_HTML);
-
-	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
-	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
-
-	if (child->style != NULL) {
-		overflow_x = box_overflow_x(child);
-		overflow_y = box_overflow_y(child);
-	}
-
-	/* Get child's border edge */
-	layout_get_box_bbox(unit_len_ctx, child,
-			&child_desc_x0, &child_desc_y0,
-			&child_desc_x1, &child_desc_y1);
-
-	if (layout_contain_layout(child))
-		html_object = true;
-
-	if (overflow_x == CSS_OVERFLOW_VISIBLE &&
-			html_object == false) {
-		/* get child's descendant bbox relative to box */
-		child_desc_x0 = child->descendant_x0;
-		child_desc_x1 = child->descendant_x1;
-	}
-	if (overflow_y == CSS_OVERFLOW_VISIBLE &&
-			html_object == false) {
-		/* get child's descendant bbox relative to box */
-		child_desc_y0 = child->descendant_y0;
-		child_desc_y1 = child->descendant_y1;
-	}
-
-	if (child->style != NULL && html_object == false &&
-			box_clip_margin(unit_len_ctx, child, m)) {
-		if (overflow_x == CSS_OVERFLOW_CLIP) {
-			child_desc_x0 = min(child_desc_x0, max(-m[LEFT],
-					child->descendant_x0));
-			child_desc_x1 = max(child_desc_x1, min(m[RIGHT] +
-					child->padding[LEFT] + child->width +
-					child->padding[RIGHT],
-					child->descendant_x1));
-		}
-		if (overflow_y == CSS_OVERFLOW_CLIP) {
-			child_desc_y0 = min(child_desc_y0, max(-m[TOP],
-					child->descendant_y0));
-			child_desc_y1 = max(child_desc_y1, min(m[BOTTOM] +
-					child->padding[TOP] + child->height +
-					child->padding[BOTTOM],
-					child->descendant_y1));
-		}
-	}
-
+	layout_get_box_bbox(unit_len_ctx, child, &own.x0, &own.y0, &own.x1,
+			&own.y1);
+	layout_seen_area(unit_len_ctx, child, &all, &own);
 	if (child->transform != NULL) {
-		double side[4] = { child_desc_x0, child_desc_y0,
-				child_desc_x1, child_desc_y1 };
-
+		side[0] = all.x0;
+		side[1] = all.y0;
+		side[2] = all.x1;
+		side[3] = all.y1;
 		html_space_reach(child, unit_len_ctx, side);
-		child_desc_x0 = floor(side[0]);
-		child_desc_y0 = floor(side[1]);
-		child_desc_x1 = ceil(side[2]);
-		child_desc_y1 = ceil(side[3]);
+		all.x0 = floor(side[0]);
+		all.y0 = floor(side[1]);
+		all.x1 = ceil(side[2]);
+		all.y1 = ceil(side[3]);
 	}
-
-	child_desc_x0 += child_x;
-	child_desc_y0 += child_y;
-	child_desc_x1 += child_x;
-	child_desc_y1 += child_y;
 
 	/* increase box's descendant bbox to contain descendants */
-	if (child_desc_x0 < box->descendant_x0)
-		box->descendant_x0 = child_desc_x0;
-	if (child_desc_y0 < box->descendant_y0)
-		box->descendant_y0 = child_desc_y0;
-	if (box->descendant_x1 < child_desc_x1)
-		box->descendant_x1 = child_desc_x1;
-	if (box->descendant_y1 < child_desc_y1)
-		box->descendant_y1 = child_desc_y1;
+	box->descendant_x0 = min(box->descendant_x0, child_x + all.x0);
+	box->descendant_y0 = min(box->descendant_y0, child_y + all.y0);
+	box->descendant_x1 = max(box->descendant_x1, child_x + all.x1);
+	box->descendant_y1 = max(box->descendant_y1, child_y + all.y1);
+
+	/* the same for what can be scrolled into view */
+	own.y0 = -child->border[TOP].width;
+	all = own;
+	layout_join_area(&all, &child->extent);
+	layout_seen_area(unit_len_ctx, child, &all, &own);
+	if (child->transform != NULL) {
+		side[0] = all.x0;
+		side[1] = all.y0;
+		side[2] = all.x1;
+		side[3] = all.y1;
+		html_space_reach(child, unit_len_ctx, side);
+		all.x0 = lround(side[0]);
+		all.y0 = lround(side[1]);
+		all.x1 = lround(side[2]);
+		all.y1 = lround(side[3]);
+	}
+	all.x0 += child_x;
+	all.y0 += child_y;
+	all.x1 += child_x;
+	all.y1 += child_y;
+	if (layout_is_out_of_reach(box, &all) == false)
+		layout_join_area(&box->extent, &all);
 }
 
 
@@ -7193,13 +7269,8 @@ static enum box_side layout_end_side(const struct box *box, bool lines)
 	return side[lines ? RIGHT : BOTTOM];
 }
 
-/**
- * Find the sides where the content of a box starts.
- *
- * \param box    box that scrolls
- * \param start  updated to LEFT or RIGHT, and TOP or BOTTOM
- */
-static void layout_scroll_starts(const struct box *box, enum box_side start[2])
+/* exported function documented in html/layout.h */
+void layout_scroll_starts(const struct box *box, enum box_side start[2])
 {
 	enum box_side lines, blocks;
 	bool row;
@@ -7232,111 +7303,278 @@ static void layout_scroll_starts(const struct box *box, enum box_side start[2])
 	start[blocks == TOP || blocks == BOTTOM] = blocks;
 }
 
+/** Make a side of the content reach at least the margin of a box in it. */
+static void layout_reach_margin(const struct box *c, enum box_side side,
+		int margin, int x, int y, int end[4])
+{
+	switch (side) {
+	case TOP:
+		end[TOP] = min(end[TOP], y - c->border[TOP].width - margin);
+		break;
+	case RIGHT:
+		end[RIGHT] = max(end[RIGHT], x + c->padding[LEFT] + c->width +
+				c->padding[RIGHT] + c->border[RIGHT].width +
+				margin);
+		break;
+	case BOTTOM:
+		end[BOTTOM] = max(end[BOTTOM], y + c->padding[TOP] +
+				c->height + c->padding[BOTTOM] +
+				c->border[BOTTOM].width + margin);
+		break;
+	case LEFT:
+		end[LEFT] = min(end[LEFT], x - c->border[LEFT].width - margin);
+		break;
+	}
+}
+
+/** Find how far a box is moved from its place in the flow. */
+static void layout_moved_by(const css_unit_ctx *unit, struct box *box, int *x,
+		int *y)
+{
+	*x = *y = 0;
+	if (css_computed_position(box->style) == CSS_POSITION_RELATIVE)
+		layout_compute_relative_offset(unit, box, x, y);
+	if (box->transform != NULL) {
+		*x += box->transform->x;
+		*y += box->transform->y;
+	}
+}
+
+/** Get the margin that the style of a block asks for, before the layout makes
+ * it fit the width of the block around it. */
+static int layout_asked_margin(const css_unit_ctx *unit, const struct box *box,
+		const struct box *c, enum box_side side)
+{
+	css_fixed value = 0;
+	css_unit u = CSS_UNIT_PX;
+
+	if (c->type != BOX_BLOCK && c->type != BOX_FLEX &&
+			c->type != BOX_TABLE)
+		return lh__non_auto_margin(c, side);
+	if (margin_funcs[side](c->style, &value, &u) != CSS_MARGIN_SET)
+		return 0;
+	return lh__percent(c->style, unit, value, u, side == LEFT ||
+			side == RIGHT ? box->width : box->height);
+}
+
+/**
+ * Find where the lines of a box end, before their boxes are moved by a
+ * relative position.
+ *
+ * \param unit   length conversion context
+ * \param lines  inline container
+ * \param side   side where its lines end
+ * \param end    ends of the content around it, updated
+ */
+static void layout_reach_lines(const css_unit_ctx *unit, struct box *lines,
+		enum box_side side, int end[4])
+{
+	int moved_x = 0, moved_y = 0, x, y, far[4];
+	struct box *c;
+
+	memcpy(far, end, sizeof(far));
+	for (c = lines->children; c != NULL; c = c->next) {
+		if (lh__box_is_float_box(c) || c->style == NULL ||
+				lh__box_is_absolute(c))
+			continue;
+		x = y = 0;
+		if (c->type == BOX_INLINE_END && c->inline_end != NULL &&
+				css_computed_position(c->inline_end->style) ==
+				CSS_POSITION_RELATIVE) {
+			layout_compute_relative_offset(unit, c->inline_end,
+					&x, &y);
+			moved_x -= x;
+			moved_y -= y;
+		} else if (c->type != BOX_TEXT && c->type != BOX_INLINE_END) {
+			layout_moved_by(unit, c, &x, &y);
+			if (c->type == BOX_INLINE && c->inline_end != NULL) {
+				moved_x += x;
+				moved_y += y;
+				x = y = 0;
+			}
+		}
+		if (c->type == BOX_INLINE && c->inline_end != NULL)
+			continue;
+		if (c->type == BOX_TEXT || c->type == BOX_INLINE_END ||
+				c->type == BOX_BR) {
+			struct box text = { .width = c->width,
+					.height = c->height };
+
+			layout_reach_margin(&text, side, 0, lines->x + c->x -
+					moved_x, lines->y + c->y - moved_y,
+					far);
+		} else {
+			layout_reach_margin(c, side, lh__non_auto_margin(c,
+					side), lines->x + c->x - moved_x - x,
+					lines->y + c->y -
+					moved_y - y, far);
+		}
+	}
+	if (abs(far[side] - end[side]) > 1)
+		end[side] = far[side];
+}
+
+/** Find where the blocks in a box end, with the last margin. */
+static void layout_reach_blocks(const struct box *box, enum box_side side,
+		int room, const int plain[4], int end[4])
+{
+	int flow = box->flow_end;
+
+	if (side == LEFT)
+		flow = box->padding[LEFT] + box->width + box->padding[RIGHT] -
+				flow;
+	if (room <= 0 && (side == LEFT ? flow >= plain[side] :
+			flow <= plain[side]))
+		return;
+	end[side] = side == LEFT ? min(end[side], flow) : max(end[side], flow);
+}
+
+/**
+ * Find where the content of a box ends, with the margins of its children.
+ *
+ * A child counts where it is without its transform only if there is a margin
+ * or a padding after it.
+ *
+ * \param unit  length conversion context
+ * \param box   box that scrolls
+ * \param room  its padding, without scroll bars
+ * \param end   ends of the content, updated
+ */
+static void layout_content_ends(const css_unit_ctx *unit, struct box *box,
+		const int room[4], int end[4])
+{
+	const struct grid_tracks *kept = box->tracks;
+	bool flows = lh__box_is_flex_container(box) == false &&
+			lh__box_is_grid(box) == false;
+	enum box_side lines = layout_end_side(box, true);
+	enum box_side blocks = layout_end_side(box, false);
+	int a, size, x, y, margin, plain[4];
+	struct box *c;
+
+	memcpy(plain, end, sizeof(plain));
+	for (c = box->children; c != NULL; c = c->next) {
+		if (c->type == BOX_INLINE_CONTAINER) {
+			layout_reach_lines(unit, c, lines, end);
+			layout_reach_margin(c, blocks, 0, c->x, c->y, plain);
+			continue;
+		}
+		if (c->style == NULL || lh__box_is_absolute(c) ||
+				c->holder != NULL)
+			continue;
+		layout_moved_by(unit, c, &x, &y);
+		x = c->x - x;
+		y = c->y - y;
+		if (flows) {
+			margin = layout_asked_margin(unit, box, c, lines);
+			if (c->transform == NULL || margin > 0 ||
+					room[lines] > 0)
+				layout_reach_margin(c, lines, margin, x, y,
+						end);
+			layout_reach_margin(c, blocks, 0, x, y, plain);
+			if (c->transform == NULL && room[blocks] <= 0)
+				layout_reach_margin(c, blocks, 0, x, y, end);
+			continue;
+		}
+		for (a = 0; a < 4; a++) {
+			margin = lh__non_auto_margin(c, a);
+			if (c->transform == NULL || margin > 0 || room[a] > 0)
+				layout_reach_margin(c, a, margin, x, y, end);
+		}
+	}
+	if (flows)
+		layout_reach_blocks(box, blocks, room[blocks], plain, end);
+	if (kept == NULL || lh__box_is_grid(box) == false)
+		return;
+	for (a = 0; a < 2; a++) {
+		if (kept->count[a] == 0)
+			continue;
+		size = roundf(kept->start[a][kept->count[a] - 1] +
+				kept->size[a][kept->count[a] - 1]);
+		switch (layout_end_side(box, a == 0)) {
+		case RIGHT:
+			end[RIGHT] = max(end[RIGHT], box->padding[LEFT] +
+					size);
+			break;
+		case BOTTOM:
+			end[BOTTOM] = max(end[BOTTOM], box->padding[TOP] +
+					size);
+			break;
+		case LEFT:
+			end[LEFT] = min(end[LEFT], box->padding[LEFT] +
+					box->width - size);
+			break;
+		case TOP:
+			end[TOP] = min(end[TOP], box->padding[TOP] +
+					box->height - size);
+			break;
+		}
+	}
+}
+
 /**
  * Extend the reach of a box that scrolls.
  *
  * The padding after the content can be scrolled into view, and so can the
- * tracks of a grid. The reach becomes the size of the box and what is hidden.
+ * margins of the children and the tracks of a grid. The reach becomes the
+ * size of the box and what is hidden.
  *
  * \param unit  length conversion context
  * \param box  box with the reach of its children
  */
 static void layout_scroll_reach(const css_unit_ctx *unit, struct box *box)
 {
-	const struct grid_tracks *kept = box->tracks;
-	const struct box *c;
 	int bar_x = layout_bar(box, RIGHT), bar_y = layout_bar(box, BOTTOM);
+	int bar_left = layout_bar(box, LEFT);
+	const int room[4] = { box->padding[TOP], box->padding[RIGHT] - bar_x,
+			box->padding[BOTTOM] - bar_y, box->padding[LEFT] -
+			bar_left };
 	int outer_x = box->padding[LEFT] + box->width + box->padding[RIGHT];
 	int outer_y = box->padding[TOP] + box->height + box->padding[BOTTOM];
-	int border_x = box->border[RIGHT].width;
-	int border_y = box->border[BOTTOM].width;
 	int end[4] = { outer_y, 0, 0, outer_x };
-	enum box_side side, start[2];
-	int a, size;
+	struct rect *e = &box->extent;
+	enum box_side start[2];
 
-	layout_scroll_starts(box, start);
-	for (c = box->children; c != NULL; c = c->next) {
-		int margin[4] = { 0 };
-
-		if (c->style != NULL && lh__box_is_absolute(c))
-			continue;
-		if (c->style != NULL) {
-			side = box->mode == 0 ? BOTTOM : RIGHT;
-			margin[side] = lh__non_auto_margin(c, side);
-			side = (side + 2) % 4;
-			margin[side] = max(lh__non_auto_margin(c, side), 0);
-		}
-		end[RIGHT] = max(end[RIGHT], c->x + c->padding[LEFT] +
-				c->width + c->padding[RIGHT] +
-				c->border[RIGHT].width + margin[RIGHT]);
-		end[BOTTOM] = max(end[BOTTOM], c->y + c->padding[TOP] +
-				c->height + c->padding[BOTTOM] +
-				c->border[BOTTOM].width + margin[BOTTOM]);
-		end[LEFT] = min(end[LEFT], c->x - c->border[LEFT].width -
-				margin[LEFT]);
-		end[TOP] = min(end[TOP], c->y - c->border[TOP].width -
-				margin[TOP]);
-	}
-	if (kept != NULL && lh__box_is_grid(box)) {
-		for (a = 0; a < 2; a++) {
-			if (kept->count[a] == 0)
-				continue;
-			size = roundf(kept->start[a][kept->count[a] - 1] +
-					kept->size[a][kept->count[a] - 1]);
-			switch (layout_end_side(box, a == 0)) {
-			case RIGHT:
-				end[RIGHT] = max(end[RIGHT],
-						box->padding[LEFT] + size);
-				break;
-			case BOTTOM:
-				end[BOTTOM] = max(end[BOTTOM],
-						box->padding[TOP] + size);
-				break;
-			case LEFT:
-				end[LEFT] = min(end[LEFT], box->padding[LEFT] +
-						box->width - size);
-				break;
-			case TOP:
-				end[TOP] = min(end[TOP], box->padding[TOP] +
-						box->height - size);
-				break;
-			}
-		}
-	}
 	box->scrolls_back = false;
-	if (css_computed_overflow_x(box->style) != CSS_OVERFLOW_VISIBLE) {
-		end[LEFT] -= box->padding[LEFT];
-		if (box->descendant_x0 < -box->border[LEFT].width)
-			end[LEFT] = min(end[LEFT], box->descendant_x0);
-		if (start[0] != RIGHT || end[LEFT] > 0)
-			end[LEFT] = 0;
-		box->descendant_x0 = end[LEFT] - box->border[LEFT].width;
-		box->scrolls_back = end[LEFT] < 0;
+	layout_scroll_starts(box, start);
+	layout_content_ends(unit, box, room, end);
+	if (layout_scrolls(box_overflow_x(box))) {
+		end[LEFT] = min(end[LEFT] - room[LEFT],
+				e->x0 < 0 ? e->x0 : bar_left);
+		end[RIGHT] = max(end[RIGHT] + room[RIGHT],
+				e->x1);
+		e->x0 = start[0] == RIGHT ? min(end[LEFT] - bar_left, 0) : 0;
+		e->x1 = outer_x + (start[0] == RIGHT ? 0 :
+				max(end[RIGHT] - outer_x + bar_x, 0));
+		box->scrolls_back = e->x0 < 0;
+		box->descendant_x0 = e->x0 - box->border[LEFT].width;
+		box->descendant_x1 = e->x1 + box->border[RIGHT].width;
 	}
-	if (css_computed_overflow_y(box->style) != CSS_OVERFLOW_VISIBLE) {
-		end[TOP] -= box->padding[TOP];
-		if (box->descendant_y0 < end[TOP] - layout_text_reach(unit,
-				box->style))
-			end[TOP] = min(end[TOP], box->descendant_y0);
-		if (start[1] != BOTTOM || end[TOP] > 0)
-			end[TOP] = 0;
-		box->descendant_y0 = end[TOP] - box->border[TOP].width;
-		box->scrolls_back = box->scrolls_back || end[TOP] < 0;
+	if (layout_scrolls(box_overflow_y(box))) {
+		end[TOP] = min(end[TOP] - room[TOP], e->y0);
+		end[BOTTOM] = max(end[BOTTOM] + room[BOTTOM],
+				e->y1);
+		e->y0 = start[1] == BOTTOM ? min(end[TOP], 0) : 0;
+		e->y1 = outer_y + (start[1] == BOTTOM ? 0 :
+				max(end[BOTTOM] - outer_y + bar_y, 0));
+		box->scrolls_back = box->scrolls_back || e->y0 < 0;
+		box->descendant_y0 = e->y0 - box->border[TOP].width;
+		box->descendant_y1 = e->y1 + box->border[BOTTOM].width;
 	}
-	end[RIGHT] += box->padding[RIGHT] - bar_x;
-	end[BOTTOM] += box->padding[BOTTOM] - bar_y;
-	if (box->descendant_x1 > outer_x + border_x)
-		end[RIGHT] = max(end[RIGHT], box->descendant_x1);
-	if (box->descendant_y1 > outer_y + border_y)
-		end[BOTTOM] = max(end[BOTTOM], box->descendant_y1);
-	if (start[0] == RIGHT)
-		end[RIGHT] = 0;
-	if (start[1] == BOTTOM)
-		end[BOTTOM] = 0;
-	box->descendant_x1 = outer_x + border_x +
-			max(end[RIGHT] - outer_x + bar_x, 0);
-	box->descendant_y1 = outer_y + border_y +
-			max(end[BOTTOM] - outer_y + bar_y, 0);
+}
+
+/** Move the area of the content of the columns to where they are. */
+static void layout_cover_columns(const struct box *box, struct rect *area,
+		const struct rect *strip)
+{
+	struct rect cover;
+
+	if (strip->x0 > strip->x1 || strip->y0 > strip->y1)
+		return;
+	columns_cover(box->multicol, strip, &cover);
+	area->x0 = min(area->x0, cover.x0);
+	area->y0 = min(area->y0, cover.y0);
+	area->x1 = max(area->x1, cover.x1);
+	area->y1 = max(area->y1, cover.y1);
 }
 
 /** Find how far the content of a box with columns reaches. */
@@ -7344,7 +7582,7 @@ static void layout_columns_bbox(const css_unit_ctx *unit_len_ctx,
 		struct box *box)
 {
 	const struct box_columns *c = box->multicol;
-	struct rect own, strip, area;
+	struct rect own, strip, extent;
 	struct box *b;
 	int i;
 
@@ -7352,6 +7590,7 @@ static void layout_columns_bbox(const css_unit_ctx *unit_len_ctx,
 			&own.y1);
 	box->descendant_x0 = box->descendant_y0 = INT_MAX;
 	box->descendant_x1 = box->descendant_y1 = INT_MIN;
+	box->extent = (struct rect) { 0 };
 	for (b = box->children; b != NULL; b = b->next)
 		if (lh__box_is_float_box(b) == false && b->holder == NULL &&
 				(b->style == NULL || css_computed_position(
@@ -7360,17 +7599,16 @@ static void layout_columns_bbox(const css_unit_ctx *unit_len_ctx,
 					0);
 	for (b = box->float_children; b != NULL; b = b->next_float)
 		layout_update_descendant_bbox(unit_len_ctx, box, b, 0, 0);
-	if (box->descendant_y0 <= box->descendant_y1) {
-		strip.x0 = box->descendant_x0;
-		strip.y0 = box->descendant_y0;
-		strip.x1 = box->descendant_x1;
-		strip.y1 = box->descendant_y1;
-		columns_cover(c, &strip, &area);
-		own.x0 = min(own.x0, area.x0);
-		own.y0 = min(own.y0, area.y0);
-		own.x1 = max(own.x1, area.x1);
-		own.y1 = max(own.y1, area.y1);
-	}
+	strip.x0 = box->descendant_x0;
+	strip.y0 = box->descendant_y0;
+	strip.x1 = box->descendant_x1;
+	strip.y1 = box->descendant_y1;
+	layout_cover_columns(box, &own, &strip);
+	extent = layout_padding_area(box);
+	if (box->extent.x0 < box->extent.x1 || box->extent.y0 <
+			box->extent.y1)
+		layout_cover_columns(box, &extent, &box->extent);
+	box->extent = extent;
 	box->descendant_x0 = own.x0;
 	box->descendant_y0 = own.y0;
 	box->descendant_x1 = own.x1;
@@ -7425,6 +7663,11 @@ static void layout_calculate_descendant_bboxes(
 	layout_get_box_bbox(unit_len_ctx, box,
 			&box->descendant_x0, &box->descendant_y0,
 			&box->descendant_x1, &box->descendant_y1);
+	box->extent = layout_padding_area(box);
+	if (box->style != NULL && layout_scrolls(box_overflow_x(box)))
+		box->extent.x1 -= layout_bar(box, RIGHT);
+	if (box->style != NULL && layout_scrolls(box_overflow_y(box)))
+		box->extent.y1 -= layout_bar(box, BOTTOM);
 
 	/* Extend it to contain HTML contents if box is replaced */
 	if (box->object && content_get_type(box->object) == CONTENT_HTML) {
@@ -7432,6 +7675,10 @@ static void layout_calculate_descendant_bboxes(
 			box->descendant_x1 = content_get_width(box->object);
 		if (box->descendant_y1 < content_get_height(box->object))
 			box->descendant_y1 = content_get_height(box->object);
+		box->extent.x1 = max(box->extent.x1,
+				content_get_width(box->object));
+		box->extent.y1 = max(box->extent.y1,
+				content_get_height(box->object));
 	}
 
 	if (box->iframe != NULL) {
@@ -7652,8 +7899,9 @@ bool layout_document(html_content *content, int width, int height)
 {
 	html_content *before = layout_turn_start(content);
 	bool ok = layout_document_once(content, width, height);
+	int i;
 
-	if (ok && content->bars_changed) {
+	for (i = 0; i < 2 && ok && content->bars_changed; i++) {
 		layout_turn_start(content);
 		ok = layout_document_once(content, width, height);
 	}

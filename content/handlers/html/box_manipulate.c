@@ -28,6 +28,7 @@
 
 #include <limits.h>
 #include "utils/errors.h"
+#include "utils/utils.h"
 #include "utils/talloc.h"
 #include "netsurf/browser_window.h"
 #include "desktop/frames.h"
@@ -124,6 +125,8 @@ box_create(css_select_results *styles,
 	box->height = 0;
 	box->descendant_x0 = box->descendant_y0 = 0;
 	box->descendant_x1 = box->descendant_y1 = 0;
+	box->extent = (struct rect) { 0 };
+	box->flow_end = 0;
 	for (i = 0; i != 4; i++)
 		box->margin[i] = box->padding[i] = box->border[i].width = 0;
 	box->scroll_x = box->scroll_y = NULL;
@@ -319,14 +322,8 @@ box_handle_scrollbars(struct content *c,
 	visible_width = box->width + box->padding[RIGHT] + box->padding[LEFT];
 	visible_height = box->height + box->padding[TOP] + box->padding[BOTTOM];
 
-	full_width = ((box->descendant_x1 - box->border[RIGHT].width) >
-			visible_width) ?
-			box->descendant_x1 - box->border[RIGHT].width :
-			visible_width;
-	full_height = ((box->descendant_y1 - box->border[BOTTOM].width) >
-			visible_height) ?
-			box->descendant_y1 - box->border[BOTTOM].width :
-			visible_height;
+	full_width = max(box->extent.x1, visible_width);
+	full_height = max(box->extent.y1, visible_height);
 
 	box_scroll_back(box, &back_x, &back_y);
 	full_width += back_x;

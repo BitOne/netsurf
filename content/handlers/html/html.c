@@ -1208,10 +1208,10 @@ static void html_reformat(struct content *c, int width, int height)
 		layout->margin[BOTTOM];
 
 	/* if boxes overflow right or bottom edge, expand to contain it */
-	if (c->width < layout->x + layout->descendant_x1)
-		c->width = layout->x + layout->descendant_x1;
-	if (c->height < layout->y + layout->descendant_y1)
-		c->height = layout->y + layout->descendant_y1;
+	if (c->width < layout->x + layout->extent.x1)
+		c->width = layout->x + layout->extent.x1;
+	if (c->height < layout->y + layout->extent.y1)
+		c->height = layout->y + layout->extent.y1;
 
 	/* a page covers its whole window */
 	if (htmlc->page == NULL && c->height < height)

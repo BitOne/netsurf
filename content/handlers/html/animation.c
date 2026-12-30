@@ -2545,6 +2545,8 @@ static void widen_above(html_content *c, struct box *box)
 {
 	struct box *b, *parent;
 	double side[4];
+	bool seen = true;
+	int i;
 
 	for (b = box; b->parent != NULL; b = parent) {
 		parent = b->parent;
@@ -2567,6 +2569,30 @@ static void widen_above(html_content *c, struct box *box)
 				b->x + ceil(side[2])));
 		parent->descendant_y1 = fmin(1e6, fmax(parent->descendant_y1,
 				b->y + ceil(side[3])));
+		if (seen == false)
+			continue;
+		side[0] = min(-b->border[LEFT].width, b->extent.x0);
+		side[1] = min(-b->border[TOP].width, b->extent.y0);
+		side[2] = max(b->padding[LEFT] + b->width + b->padding[RIGHT] +
+				b->border[RIGHT].width, b->extent.x1);
+		side[3] = max(b->padding[TOP] + b->height + b->padding[BOTTOM] +
+				b->border[BOTTOM].width, b->extent.y1);
+		html_space_reach(b, &c->unit_len_ctx, side);
+		for (i = 0; i < 4; i++)
+			side[i] = fmax(-1e6, fmin(1e6, side[i]));
+		parent->extent.x1 = max(parent->extent.x1, b->x +
+				lround(side[2]));
+		parent->extent.y1 = max(parent->extent.y1, b->y +
+				lround(side[3]));
+		seen = parent->style == NULL || (box_overflow_x(parent) ==
+				CSS_OVERFLOW_VISIBLE && box_overflow_y(parent)
+				== CSS_OVERFLOW_VISIBLE);
+		if (seen == false)
+			continue;
+		parent->extent.x0 = min(parent->extent.x0, b->x +
+				lround(side[0]));
+		parent->extent.y0 = min(parent->extent.y0, b->y +
+				lround(side[1]));
 	}
 }
 
