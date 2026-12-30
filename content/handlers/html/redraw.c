@@ -2147,9 +2147,14 @@ static bool redraw_whole_layer(const html_content *html, int index,
 		edge.y1 = ceil(side[3]);
 		if (cut_to(&edge, &screen_area) && read_below(html, index,
 				&edge, clip, ctx, &below)) {
-			html_group_filter_backdrop(&group, &edge, &below);
-			if (below.dot != NULL)
-				group.below = &below;
+			if (filter || group.matrix != NULL ||
+					html_group_paint_backdrop(&group,
+					&edge, &below) == false) {
+				html_group_filter_backdrop(&group, &edge,
+						&below);
+				if (below.dot != NULL)
+					group.below = &below;
+			}
 		}
 	}
 	if (read_context(html, index, &group.area, ctx, &behind) &&

@@ -56,81 +56,142 @@ static int outside(int i, int count, enum picture_edge edge)
 	}
 }
 
-/** Add a pixel to a sum. */
-static inline void add_dot(double sum[4], const struct dot *d)
-{
-	sum[0] += d->r;
-	sum[1] += d->g;
-	sum[2] += d->b;
-	sum[3] += d->a;
-}
-
-/** Take a pixel out of a sum. */
-static inline void take_dot(double sum[4], const struct dot *d)
-{
-	sum[0] -= d->r;
-	sum[1] -= d->g;
-	sum[2] -= d->b;
-	sum[3] -= d->a;
-}
+/** Blur of which a picture can be made smaller first */
+#define SHRINK_BLUR 8
+/** How many times smaller it gets */
+#define SHRINK 4
 
 /**
  * Blur a line of pixels with a box.
  *
- * \param line   first pixel
- * \param step   distance to the next pixel
+ * \param from   the line
+ * \param to     gets the result
  * \param count  number of pixels
  * \param size   width of the box
  * \param shift  how much the box is moved
  * \param edge   what is outside of the line
- * \param copy   space for the line
  */
-static void blur_line(struct dot *line, int step, int count, int size,
-		int shift, enum picture_edge edge, struct dot *copy)
+static void blur_line(const dot_vector *from, dot_vector *to, int count,
+		int size, int shift, enum picture_edge edge)
 {
-	static const struct dot clear = { 0, 0, 0, 0 };
 	int i, k, before = size / 2 - shift, after = size - 1 - before;
-	double sum[4] = { 0, 0, 0, 0 };
+	dot_vector sum = { 0, 0, 0, 0 };
 	float part = 1.f / size;
 
-	for (i = 0; i < count; i++)
-		copy[i] = line[i * step];
 	for (i = edge == PICTURE_CLEAR ? 0 : -before; i < after; i++) {
 		k = i >= 0 && i < count ? i : outside(i, count, edge);
-		add_dot(sum, k < 0 ? &clear : &copy[k]);
+		if (k >= 0)
+			sum += from[k];
 	}
 	for (i = 0; i < count; i++) {
 		k = i + after < count ? i + after :
 				outside(i + after, count, edge);
 		if (k >= 0)
-			add_dot(sum, &copy[k]);
-		line[i * step] = (struct dot) { sum[0] * part, sum[1] * part,
-				sum[2] * part, sum[3] * part };
+			sum += from[k];
+		to[i] = sum * part;
 		k = i >= before ? i - before : outside(i - before, count,
 				edge);
 		if (k >= 0)
-			take_dot(sum, &copy[k]);
+			sum -= from[k];
 	}
 }
 
 /** Blur a picture in one direction. Three boxes are nearly the right curve. */
 static void blur_lines(struct picture *p, float sigma, bool down,
-		enum picture_edge edge, struct dot *copy)
+		enum picture_edge edge, dot_vector *copy)
 {
 	int size = floorf(min(sigma, 4000.f) * 3 * sqrtf(2 * (float) M_PI) /
 			4 + .5f);
-	int i, pass, lines = down ? p->w : p->h, count = down ? p->h : p->w;
+	int i, k, lines = down ? p->w : p->h, count = down ? p->h : p->w;
+	int step = down ? p->w : 1;
+	bool even = (size & 1) == 0;
+	dot_vector *other = copy + count;
 
 	if (size < 2)
 		return;
 	for (i = 0; i < lines; i++) {
-		for (pass = 0; pass < 3; pass++) {
-			int s = (size & 1) == 0 && pass == 2 ? size + 1 : size;
-			int shift = (size & 1) == 0 && pass == 1 ? 1 : 0;
+		struct dot *line = p->dot + (down ? i : i * p->w);
 
-			blur_line(p->dot + (down ? i : i * p->w),
-					down ? p->w : 1, count, s, shift, edge,
-					copy);
+		for (k = 0; k < count; k++)
+			copy[k] = dot_load(&line[k * step]);
+		blur_line(copy, other, count, size, 0, edge);
+		blur_line(other, copy, count, size, even ? 1 : 0, edge);
+		blur_line(copy, other, count, even ? size + 1 : size, 0, edge);
+		for (k = 0; k < count; k++)
+			line[k * step] = (struct dot) { other[k][0],
+					other[k][1], other[k][2], other[k][3] };
+	}
+}
+
+/** Blur a picture at its own size. */
+static void blur_whole(struct picture *p, float x, float y,
+		enum picture_edge edge)
+{
+	dot_vector *copy = malloc(2 * sizeof(*copy) * max(p->w, p->h));
+
+	if (copy != NULL) {
+		blur_lines(p, x, false, edge, copy);
+		blur_lines(p, y, true, edge, copy);
+	}
+	free(copy);
+}
+
+/** Make a picture smaller, each pixel is the mean of a square. */
+static bool shrink(const struct picture *p, enum picture_edge edge,
+		struct picture *out)
+{
+	int x, y, i, k;
+
+	out->w = (p->w + SHRINK - 1) / SHRINK;
+	out->h = (p->h + SHRINK - 1) / SHRINK;
+	out->dot = malloc(sizeof(*out->dot) * out->w * out->h);
+	if (out->dot == NULL)
+		return false;
+	for (y = 0; y < out->h; y++) {
+		int rows = min(SHRINK, p->h - y * SHRINK);
+
+		for (x = 0; x < out->w; x++) {
+			int columns = min(SHRINK, p->w - x * SHRINK);
+			dot_vector sum = { 0, 0, 0, 0 };
+
+			for (i = 0; i < rows; i++)
+				for (k = 0; k < columns; k++)
+					sum += dot_load(&p->dot[(y * SHRINK +
+							i) * p->w + x *
+							SHRINK + k]);
+			sum *= 1.f / (edge == PICTURE_CLEAR ?
+					SHRINK * SHRINK : rows * columns);
+			out->dot[y * out->w + x] = (struct dot) { sum[0],
+					sum[1], sum[2], sum[3] };
+		}
+	}
+	return true;
+}
+
+/** Fill a picture from one that was made smaller. */
+static void enlarge(const struct picture *from, struct picture *p)
+{
+	int x, y;
+
+	for (y = 0; y < p->h; y++) {
+		float v = max((y + .5f) / SHRINK - .5f, 0.f);
+		int top = v, low = min(top + 1, from->h - 1);
+		const struct dot *a = from->dot + top * from->w;
+		const struct dot *b = from->dot + low * from->w;
+
+		v -= top;
+		for (x = 0; x < p->w; x++) {
+			float u = max((x + .5f) / SHRINK - .5f, 0.f);
+			int left = u, right = min(left + 1, from->w - 1);
+			dot_vector out;
+
+			u -= left;
+			out = (dot_load(&a[left]) * (1 - u) +
+					dot_load(&a[right]) * u) * (1 - v) +
+					(dot_load(&b[left]) * (1 - u) +
+					dot_load(&b[right]) * u) * v;
+			p->dot[y * p->w + x] = (struct dot) { out[0], out[1],
+					out[2], out[3] };
 		}
 	}
 }
@@ -138,13 +199,17 @@ static void blur_lines(struct picture *p, float sigma, bool down,
 /* exported function documented in html/picture.h */
 void picture_blur(struct picture *p, float x, float y, enum picture_edge edge)
 {
-	struct dot *copy = malloc(sizeof(*copy) * max(p->w, p->h));
+	struct picture little;
 
-	if (copy != NULL) {
-		blur_lines(p, x, false, edge, copy);
-		blur_lines(p, y, true, edge, copy);
+	if (x >= SHRINK_BLUR && y >= SHRINK_BLUR && edge != PICTURE_WRAP &&
+			p->w >= SHRINK && p->h >= SHRINK &&
+			shrink(p, edge, &little)) {
+		blur_whole(&little, x / SHRINK, y / SHRINK, edge);
+		enlarge(&little, p);
+		free(little.dot);
+		return;
 	}
-	free(copy);
+	blur_whole(p, x, y, edge);
 }
 
 /* exported function documented in html/picture.h */

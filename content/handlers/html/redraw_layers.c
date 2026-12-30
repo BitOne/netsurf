@@ -334,8 +334,8 @@ static struct bitmap *make_bitmap(int w, int h, uint32_t **row, int *stride)
 	return b;
 }
 
-/** Draw a bitmap made here and free it. */
-static bool draw_bitmap(const struct html_paint *p, struct bitmap *b,
+/** Draw a bitmap made here. */
+static bool show_bitmap(const struct html_paint *p, struct bitmap *b,
 		const struct rect *clip, int x, int y, int w, int h,
 		bitmap_flags_t flags)
 {
@@ -348,8 +348,18 @@ static bool draw_bitmap(const struct html_paint *p, struct bitmap *b,
 				flags);
 	if (res == NSERROR_OK && p->ctx->plot->flush != NULL)
 		res = p->ctx->plot->flush(p->ctx);
-	guit->bitmap->destroy(b);
 	return res == NSERROR_OK;
+}
+
+/** Draw a bitmap made here and free it. */
+static bool draw_bitmap(const struct html_paint *p, struct bitmap *b,
+		const struct rect *clip, int x, int y, int w, int h,
+		bitmap_flags_t flags)
+{
+	bool ok = show_bitmap(p, b, clip, x, y, w, h, flags);
+
+	guit->bitmap->destroy(b);
+	return ok;
 }
 
 /* exported function documented in html/redraw_layers.h */
@@ -846,9 +856,18 @@ static void fill_gradient(const struct gradient *g, uint32_t *out, int stride,
 				out[x] = colour_at(g, (px + x) * g->dx +
 						py * g->dy);
 		} else if (g->kind == 'r') {
-			for (x = 0; x < w; x++)
-				out[x] = colour_at(g, hypotf((px + x) / g->rx,
-						py / g->ry));
+			const struct stop *last = &g->stop[g->count - 1];
+			uint32_t end = pixel(last->colour);
+			float far = g->repeating ? INFINITY :
+					max(last->at, 0.f) * last->at;
+			float b = py / g->ry, a, d;
+
+			for (x = 0; x < w; x++) {
+				a = (px + x) / g->rx;
+				d = a * a + b * b;
+				out[x] = d > far ? end :
+						colour_at(g, sqrtf(d));
+			}
 		} else {
 			for (x = 0; x < w; x++) {
 				float t = atan2f(px + x, -py) /
@@ -858,6 +877,127 @@ static void fill_gradient(const struct gradient *g, uint32_t *out, int stride,
 			}
 		}
 	}
+}
+
+/** Most gradients that are kept, and the pixels of one and of all */
+#define KEPT_GRADIENTS 6
+#define KEPT_LEAST 4096
+#define KEPT_MOST 1000000
+#define KEPT_ALL 3000000
+
+/** Picture of a gradient that takes long to make */
+struct kept_gradient {
+	struct gradient g;
+	float x, y;		/**< place of the first pixel in the area */
+	int w, h;
+	struct bitmap *b;
+	bool *done;		/**< which rows are filled */
+	unsigned int used;	/**< when it was drawn last */
+};
+
+static struct kept_gradient *kept[KEPT_GRADIENTS];
+
+/** Forget a kept gradient. */
+static void drop_gradient(int i)
+{
+	if (kept[i] == NULL)
+		return;
+	guit->bitmap->destroy(kept[i]->b);
+	free(kept[i]->done);
+	free(kept[i]);
+	kept[i] = NULL;
+}
+
+/** Find a kept gradient or make room for it. */
+static struct kept_gradient *keep_gradient(const struct gradient *g, float x,
+		float y, int w, int h)
+{
+	static unsigned int now;
+	struct kept_gradient *k;
+	int i, oldest, place, all;
+
+	now++;
+	for (i = 0; i < KEPT_GRADIENTS; i++) {
+		k = kept[i];
+		if (k != NULL && k->w == w && k->h == h && k->x == x &&
+				k->y == y && memcmp(&k->g, g, sizeof(*g)) ==
+				0) {
+			k->used = now;
+			return k;
+		}
+	}
+	do {
+		oldest = place = -1;
+		all = w * h;
+		for (i = 0; i < KEPT_GRADIENTS; i++) {
+			if (kept[i] == NULL) {
+				place = i;
+				continue;
+			}
+			all += kept[i]->w * kept[i]->h;
+			if (oldest < 0 || kept[i]->used < kept[oldest]->used)
+				oldest = i;
+		}
+		if (all > KEPT_ALL || place < 0) {
+			drop_gradient(oldest);
+			place = oldest;
+		}
+	} while (all > KEPT_ALL);
+	k = calloc(1, sizeof(*k));
+	if (k == NULL)
+		return NULL;
+	k->g = *g;
+	k->x = x;
+	k->y = y;
+	k->w = w;
+	k->h = h;
+	k->used = now;
+	k->done = calloc(h, sizeof(*k->done));
+	k->b = guit->bitmap->create(w, h, BITMAP_NONE);
+	if (k->done == NULL || k->b == NULL) {
+		if (k->b != NULL)
+			guit->bitmap->destroy(k->b);
+		free(k->done);
+		free(k);
+		return NULL;
+	}
+	kept[place] = k;
+	return k;
+}
+
+/**
+ * Draw a gradient without tiles from a kept picture, and fill the rows of it
+ * that are missing.
+ *
+ * \param x,y,w,h  place of the whole gradient on the screen
+ * \return false if it is not worth it, then nothing is drawn
+ */
+static bool draw_kept_gradient(const struct html_paint *p,
+		const struct gradient *g, const struct area *tile,
+		const struct rect *r, int x, int y, int w, int h)
+{
+	struct kept_gradient *k;
+	uint32_t *row;
+	int i, stride;
+
+	if ((g->kind == 'l' && (g->dx == 0 || g->dy == 0)) ||
+			(int64_t) w * h < KEPT_LEAST ||
+			(int64_t) w * h > KEPT_MOST ||
+			w > 2 * (r->x1 - r->x0))
+		return false;
+	k = keep_gradient(g, x - tile->x, y - tile->y, w, h);
+	if (k == NULL)
+		return false;
+	row = (uint32_t *) (void *) guit->bitmap->get_buffer(k->b);
+	stride = guit->bitmap->get_rowstride(k->b) / 4;
+	for (i = r->y0 - y; i < r->y1 - y; i++) {
+		if (k->done[i])
+			continue;
+		fill_gradient(g, row + i * stride, stride, k->x, k->y + i, w,
+				1);
+		k->done[i] = true;
+	}
+	return show_bitmap(p, k->b, r, x, y, w, h, BITMAPF_NONE);
 }
 
 /** Draw a gradient in tiles. */
@@ -874,7 +1014,7 @@ static bool draw_gradient(const struct html_paint *p, const char *s,
 	bitmap_flags_t flags = BITMAPF_NONE;
 	bool ok = true;
 
-	g = malloc(sizeof(*g));
+	g = calloc(1, sizeof(*g));
 	if (g == NULL)
 		return false;
 	r = *clip;
@@ -887,7 +1027,8 @@ static bool draw_gradient(const struct html_paint *p, const char *s,
 	if (repeat_x == false && repeat_y == false) {
 		struct rect whole = { x, y, x + w, y + h };
 
-		if (cut(&r, &whole) == false)
+		if (cut(&r, &whole) == false ||
+				draw_kept_gradient(p, g, tile, &r, x, y, w, h))
 			goto out;
 		x = r.x0;
 		y = r.y0;

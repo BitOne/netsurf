@@ -106,6 +106,18 @@ void html_group_filter_backdrop(const struct html_group *g,
 		const struct rect *edge, struct picture *below);
 
 /**
+ * Paint what the backdrop filters of a box make of the picture below it. Only
+ * the box itself is painted, not all that hangs out of it.
+ *
+ * \param g      place and area of the group
+ * \param edge   area of the picture, the box and nothing else
+ * \param below  picture of what is below the box, changed if this is done
+ * \return false if the box has other effects, then nothing is painted
+ */
+bool html_group_paint_backdrop(const struct html_group *g,
+		const struct rect *edge, struct picture *below);
+
+/**
  * Paint something so that it is only seen where there is text.
  *
  * \param ctx    redraw context

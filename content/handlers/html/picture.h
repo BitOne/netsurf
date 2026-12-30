@@ -29,6 +29,15 @@ struct dot {
 	float r, g, b, a;
 };
 
+/** The four parts of a pixel for calculations with all of them */
+typedef float dot_vector __attribute__((vector_size(16)));
+
+/** Get the parts of a pixel. */
+static inline dot_vector dot_load(const struct dot *d)
+{
+	return (dot_vector) { d->r, d->g, d->b, d->a };
+}
+
 /** Pixels of a group */
 struct picture {
 	int w, h;

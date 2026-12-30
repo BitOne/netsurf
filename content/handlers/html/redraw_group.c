@@ -773,6 +773,36 @@ static void blend_apart(const struct dot *d, float k, const struct dot *e,
 				(i == 0 ? d->r : i == 1 ? d->g : d->b);
 }
 
+/** Put a picture over what was kept, without a blend mode. */
+static void put_plain(const struct html_group *g, const struct picture *p,
+		const float *cover, uint32_t *row, int stride)
+{
+	const dot_vector half = { .5f, .5f, .5f, .5f };
+	int x, y;
+
+	for (y = g->seen.y0 - g->area.y0; y < g->seen.y1 - g->area.y0; y++) {
+		for (x = g->seen.x0 - g->area.x0; x < g->seen.x1 -
+				g->area.x0; x++) {
+			const struct dot *d = &p->dot[y * p->w + x];
+			float k = cover == NULL ? 1 : cover[y * p->w + x];
+			uint32_t *to = &row[y * stride + x], out = 0xff000000;
+			float a = 1 - d->a * k;
+			dot_vector v;
+			int i;
+
+			if (a >= 1)
+				continue;
+			v = (dot_vector) { *to & 255, *to >> 8 & 255,
+					*to >> 16 & 255, 0 } * a +
+					dot_load(d) * (k * 255) + half;
+			for (i = 0; i < 3; i++)
+				out |= (uint32_t) min(max((int) v[i], 0), 255)
+						<< (8 * i);
+			*to = out;
+		}
+	}
+}
+
 /** Put a picture over what was kept. */
 static void put_over(const struct html_group *g, const struct picture *p,
 		const float *cover, const char *mode, uint32_t *row,
@@ -781,6 +811,10 @@ static void put_over(const struct html_group *g, const struct picture *p,
 	bool plus = mode != NULL && strcmp(mode, "plus-lighter") == 0;
 	int x, y, i;
 
+	if (mode == NULL) {
+		put_plain(g, p, cover, row, stride);
+		return;
+	}
 	for (y = g->seen.y0 - g->area.y0; y < g->seen.y1 - g->area.y0; y++) {
 		for (x = g->seen.x0 - g->area.x0; x < g->seen.x1 -
 				g->area.x0; x++) {
@@ -845,16 +879,21 @@ static void put_back(const float *cover, int w, int h, uint32_t *row,
 static void mix_back(const float *cover, int w, int h, uint32_t *row,
 		int stride, const uint32_t *from, int size)
 {
-	int x, y, i, k, a, b;
+	int x, y, i, k = 0, a, b;
+	float last = 0;
 	uint32_t out;
 
 	for (y = 0; y < h; y++, row += stride, from += size) {
-		for (x = 0; x < w; x++) {
-			k = min(*cover, 1.f) * 65536 + .5f;
-			cover++;
+		for (x = 0; x < w; x++, cover++) {
+			if (row[x] == from[x])
+				continue;
+			if (*cover != last) {
+				last = *cover;
+				k = min(last, 1.f) * 65536 + .5f;
+			}
 			if (k == 65536)
 				row[x] = from[x] | 0xff000000;
-			if (k <= 0 || k == 65536 || row[x] == from[x])
+			if (k <= 0 || k == 65536)
 				continue;
 			out = 0xff000000;
 			for (i = 0; i < 24; i += 8) {
@@ -1122,6 +1161,40 @@ void html_group_filter_backdrop(const struct html_group *g,
 	free(cover);
 	free(below->dot);
 	*below = out;
+}
+
+/* exported function documented in html/redraw_group.h */
+bool html_group_paint_backdrop(const struct html_group *g,
+		const struct rect *edge, struct picture *below)
+{
+	const css_computed_style *style = g->place->box->style;
+	struct html_group part = *g;
+	struct bitmap *before;
+	uint32_t *row;
+	int stride;
+
+	if (filter_of(g->place->box) != NULL || g->opacity < 1 ||
+			css_computed_clip_path(style) != NULL ||
+			css_computed_mask_image(style) != NULL ||
+			text_of(css_computed_mix_blend_mode(style)) != NULL)
+		return false;
+	part.area.x0 = max(g->area.x0, edge->x0);
+	part.area.y0 = max(g->area.y0, edge->y0);
+	part.area.x1 = min(g->area.x1, edge->x1);
+	part.area.y1 = min(g->area.y1, edge->y1);
+	part.seen = part.area;
+	if (part.area.x0 >= part.area.x1 || part.area.y0 >= part.area.y1)
+		return true;
+	before = html_group_keep(g->place->ctx, &part.area);
+	if (before == NULL)
+		return false;
+	html_group_filter_backdrop(&part, edge, below);
+	if (below->dot != NULL) {
+		row = pixels(before, &stride);
+		put_over(&part, below, NULL, NULL, row, stride);
+	}
+	html_paint_restore(g->place->ctx, before, &part.area, false);
+	return true;
 }
 
 /* exported function documented in html/redraw_group.h */
