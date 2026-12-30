@@ -4,6 +4,7 @@
 # Needs build-engine.sh. The files go to build/native/alloc. LOCKS=1
 # keeps the lock prefixes, see build-engine.sh. SUFFIX is added to the names.
 set -e
+. "$(dirname "$0")/cpu.sh"
 cd "$(dirname "$0")/../build/native"
 D=src/ff
 mkdir -p alloc
@@ -14,7 +15,7 @@ sed 's/^#define DIRTY_MAX_DEFAULT .*/#define DIRTY_MAX_DEFAULT (1U << 12)/' \
 cp $D/memory/build/Mutex.cpp alloc/
 python3 ../../scripts/fast-mutex.py $D/memory/build/Mutex.h alloc/Mutex.h
 for f in mozjemalloc Mutex; do
-	g++ -std=gnu++20 -O2 -march=pentium-m -fno-pic -fno-pie \
+	g++ -std=gnu++20 -O2 $MARCH -fno-pic -fno-pie \
 		-mno-tls-direct-seg-refs -fno-exceptions -fno-rtti -fno-stack-protector \
 		-DPTHREAD_MUTEX_ADAPTIVE_NP=PTHREAD_MUTEX_NORMAL \
 		-DPTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP=PTHREAD_MUTEX_INITIALIZER \

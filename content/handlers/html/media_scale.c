@@ -22,7 +22,7 @@
  *
  * Each row of a picture gets its new width once, and then two of them are
  * mixed for each row on the screen. The loops for the pixels are in
- * media_rows.asm.
+ * media_rows.c.
  */
 
 #include <stddef.h>
@@ -32,24 +32,8 @@
 
 #include "utils/log.h"
 #include "utils/utils.h"
+#include "html/media_rows.h"
 #include "html/media_scale.h"
-
-/** Samples that the loops work on at once */
-#define PART 8
-
-/** What eight samples of a new row are made of, see media_rows.asm */
-struct step {
-	uint32_t place[PART];
-	int16_t weight[PART];
-};
-
-/** Numbers for a row of pixels, see media_rows.asm */
-struct media_row {
-	int16_t weight[PART];
-	int16_t black[PART];
-	int16_t factor[5][PART];
-	const uint8_t *from[4];
-};
 
 /** A row with its new width */
 struct wide_row {
@@ -64,10 +48,6 @@ struct media_scaler {
 	struct wide_row wide[4];	/**< two of brightness, U and V */
 	int from_w, w;
 };
-
-void media_row_stretch(uint8_t *out, const uint8_t *in,
-		const struct step *steps, int count);
-void media_row_rgb(uint32_t *out, const struct media_row *row, int count);
 
 /** Round a number of samples up to what the loops work on. */
 static int round_up(int count)

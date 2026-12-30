@@ -3,8 +3,8 @@
 ; This file is part of NetSurf, http://www.netsurf-browser.org/
 ; Licensed under the GNU General Public License, version 2.
 ;
-; The processor needs SSE2, like the Pentium M. All functions follow the C
-; convention.
+; The processor needs SSE2. All functions follow the C convention and give the
+; pixels of the C code in content/handlers/html/media_rows.c.
 
 format ELF
 

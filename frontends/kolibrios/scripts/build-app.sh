@@ -2,18 +2,20 @@
 # Build NetSurf. Runs in the kos-netsurf container.
 # Usage: build-app.sh SOURCES
 set -e
+. "$(dirname "$0")/cpu.sh"
 cd "$1"
 S=$PWD
 export PREFIX=$S/prefix NSSHARED=$S/buildsystem CCACHE_DIR=$S/ccache
 export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig PATH=/usr/lib/ccache/bin:$PREFIX/bin:$PATH
-F="-m32 -march=pentium-m -O2 -fno-pic -fno-pie $EXTRA_FLAGS"
-export CFLAGS="$F -Wno-error -I$PREFIX/include/libutf8proc -I$S/../native/media/include" CXXFLAGS="$F" LDFLAGS="-no-pie $EXTRA_LDFLAGS"
+F="-m32 $MARCH -O2 -fno-pic -fno-pie $EXTRA_FLAGS"
+export CFLAGS="$F -DNETSURF_FASM -Wno-error -I$PREFIX/include/libutf8proc -I$S/../native/media/include" CXXFLAGS="$F" LDFLAGS="-no-pie $EXTRA_LDFLAGS"
 M=$S/../native/media/lib
+ROWS=$S/../../sys/media_rows.asm
 twice=$(grep -hoE '^(async )?(function[*]? |class |const |let )[A-Za-z_$][A-Za-z0-9_$]*' \
 	netsurf/content/handlers/javascript/spidermonkey/prelude/*.js | awk '{print $NF}' | sort | uniq -d)
 [ -z "$twice" ] || { echo "error: defined twice in the prelude: $twice"; exit 1; }
 rm -f "$PREFIX/lib/libmediarows.a"
-fasm netsurf/content/handlers/html/media_rows.asm media_rows.o > fasm.log || { cat fasm.log; exit 1; }
+fasm "$ROWS" media_rows.o > fasm.log || { cat fasm.log; exit 1; }
 ar rc "$PREFIX/lib/libmediarows.a" media_rows.o
 export MEDIA_LIBS="$PREFIX/lib/libmediarows.a $M/libswresample.a $M/libavcodec.a $M/libavutil.a"
 cat > netsurf/Makefile.config <<C

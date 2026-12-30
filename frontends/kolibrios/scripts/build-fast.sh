@@ -5,6 +5,7 @@
 # version that counts what runs, "use" builds with these counts, which are in
 # build/fast/profile. The result is build/fast/browser.o.
 set -e
+. "$(dirname "$0")/cpu.sh"
 L=
 P=$(cd "$(dirname "$0")/.." && pwd)
 F=$P/build/fast
@@ -26,7 +27,7 @@ use) X="$X -flto -ffat-lto-objects -fprofile-use=$F/profile -fprofile-correction
 *) X="$X -flto -ffat-lto-objects" ;;
 esac
 run() {
-	docker run --rm -i --init -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$P:$P" -w "$F" "$@"
+	docker run --rm -i --init -u "$(id -u):$(id -g)" -e HOME=/tmp -e TARGET_CPU -v "$P:$P" -w "$F" "$@"
 }
 run -e EXTRA_FLAGS="$X" kos-netsurf sh "$P/scripts/build-libs.sh" "$F" \
 	libwapcaplet libparserutils libnslog libnsbmp libnsgif libnsutils \
@@ -36,7 +37,7 @@ run kos-native sh -ec "
 	objects=\$(find netsurf/build/Linux-framebuffer -name '*.o' ! -path '*duktape*' ! -name 'duktape*' ! -name '*dukky*')
 	case ${1:-plain} in
 	generate) ld -m elf_i386 -r -o browser.o \$objects --whole-archive prefix/lib/*.a ;;
-	*) g++ -m32 -r -nostdlib -flinker-output=nolto-rel -flto=6 -flto-partition=one -O2 -march=pentium-m -fno-pic -no-pie \
+	*) g++ -m32 -r -nostdlib -flinker-output=nolto-rel -flto=6 -flto-partition=one -O2 $MARCH -fno-pic -no-pie \
 		-o browser.o \$objects -Wl,--whole-archive prefix/lib/*.a ;;
 	esac
 	ls -la browser.o"

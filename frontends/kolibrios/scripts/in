@@ -1,4 +1,4 @@
 #!/bin/sh
 # Run a command in the container that builds the native program.
 P=$(cd "$(dirname "$0")/.." && pwd)
-exec docker run --rm -i --init -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$P:$P" -w "$P/build/native" kos-native "$@"
+exec docker run --rm -i --init -u "$(id -u):$(id -g)" -e HOME=/tmp -e TARGET_CPU -v "$P:$P" -w "$P/build/native" kos-native "$@"

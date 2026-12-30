@@ -4,7 +4,7 @@ set -e
 P=$(cd "$(dirname "$0")/../.." && pwd)
 W=$P/build/native
 T=$(mktemp -d)
-F="-O2 -march=pentium-m -mfpmath=sse -msse2 -fno-pic -fno-pie -fno-stack-protector"
+F="-O2 -march=pentium4 -mtune=generic -mfpmath=sse -msse2 -fno-pic -fno-pie -fno-stack-protector"
 cd "$T"
 gcc $F -fno-builtin -fno-tree-loop-distribute-patterns -c "$P/sys/string.c" -o new.o
 objcopy --prefix-symbols=new_ new.o

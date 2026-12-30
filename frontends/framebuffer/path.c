@@ -69,21 +69,63 @@ struct cross {
 	int turn;
 };
 
+#ifdef NETSURF_FASM
+/* functions of rows.asm in libnsfb, they do the same as the C code below */
+void nsfb_row_cross(const struct edge *edge, const uint32_t *active,
+		int count, float y, float left, struct cross *out);
+void nsfb_row_add(float *cover, int count);
+void nsfb_row_alpha(uint32_t *row, const float *cover, int count,
+		uint32_t colour, int alpha);
+#else
 /**
- * Find where lines cross the thin rows of a row of pixels, see rows.asm in
- * libnsfb.
+ * Find where lines cross the thin rows of a row of pixels.
  *
  * \param out  set for each line, places outside of a line are on its extension
  */
-void nsfb_row_cross(const struct edge *edge, const uint32_t *active,
-		int count, float y, float left, struct cross *out);
+static void nsfb_row_cross(const struct edge *edge, const uint32_t *active,
+		int count, float y, float left, struct cross *out)
+{
+	const struct edge *l;
+	float line;
+	int i, t;
 
-/** Add one to the cover of pixels, see rows.asm in libnsfb. */
-void nsfb_row_add(float *cover, int count);
+	for (i = 0; i < count; i++, out++) {
+		l = &edge[active[i]];
+		out->rows = 0;
+		out->turn = l->turn;
+		for (t = 0; t < THIN; t++) {
+			line = y + (t + .5f) / THIN;
+			if (line >= l->y0 && line < l->y1)
+				out->rows |= 1 << t;
+			out->x[t] = l->x0 + (l->x1 - l->x0) * (line - l->y0) /
+					(l->y1 - l->y0) - left;
+		}
+	}
+}
 
-/** Make pixels of one colour from their cover, see rows.asm in libnsfb. */
-void nsfb_row_alpha(uint32_t *row, const float *cover, int count,
-		uint32_t colour, int alpha);
+/** Add one to the cover of pixels. */
+static void nsfb_row_add(float *cover, int count)
+{
+	int i;
+
+	for (i = 0; i < count; i++)
+		cover[i] += 1;
+}
+
+/** Make pixels of one colour from their cover. */
+static void nsfb_row_alpha(uint32_t *row, const float *cover, int count,
+		uint32_t colour, int alpha)
+{
+	float part;
+	int x;
+
+	for (x = 0; x < count; x++) {
+		part = cover[x] / THIN;
+		row[x] = colour | (uint32_t) ((part < 1.f ? part : 1.f) *
+				alpha + .5f) << 24;
+	}
+}
+#endif
 
 /** Place where a thin row crosses a line */
 struct crossing {

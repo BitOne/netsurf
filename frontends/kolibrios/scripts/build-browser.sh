@@ -5,6 +5,7 @@
 # build-fast.sh. PLAIN=1 takes the objects of build/ns instead, which are ready
 # sooner after a change but slower.
 set -e
+. "$(dirname "$0")/cpu.sh"
 P=$(cd "$(dirname "$0")/.." && pwd)
 W=$P/build/native
 N=$P/build/ns
@@ -26,7 +27,7 @@ if [ -n "$PLAIN" ]; then
 else
 	objects=$P/build/fast/browser.o
 fi
-g++ -O1 -fno-inline -march=pentium-m -fno-pic -fno-pie -fno-stack-protector -mno-tls-direct-seg-refs \
+g++ -O1 -fno-inline $MARCH -fno-pic -fno-pie -fno-stack-protector -mno-tls-direct-seg-refs \
 	-c -o "$W/sys/once.o" "$P/sys/once.cpp"
 sh "$P/scripts/link-program.sh" "$O" "$W/sys/once.o" "$W/sys/string.o" \
 	"$W/alloc/mozjemalloc.o" "$W/alloc/Mutex.o" $objects \

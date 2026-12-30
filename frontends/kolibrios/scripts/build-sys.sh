@@ -4,6 +4,7 @@
 # With SERIAL=1 the log goes to the first serial port instead of the board.
 # Usage: scripts/in sh ../../scripts/build-sys.sh
 set -e
+. "$(dirname "$0")/cpu.sh"
 P=$(cd "$(dirname "$0")/.." && pwd)
 O=$P/build/native/sys
 mkdir -p "$O"
@@ -15,7 +16,7 @@ for f in util memory thread fs random store io sound net main; do
 	gcc $FLAGS -c -o "$O/$f.o" "$P/sys/$f.c" &
 done
 gcc -c -o "$O/start.o" "$P/sys/start.S"
-gcc -O2 -march=pentium-m -mfpmath=sse -msse2 -fno-pic -fno-pie -fno-stack-protector \
+gcc -O2 $MARCH -mfpmath=sse -msse2 -fno-pic -fno-pie -fno-stack-protector \
 	-fno-builtin -fno-tree-loop-distribute-patterns -c -o "$O/string.o" "$P/sys/string.c"
 wait
 cd "$O"

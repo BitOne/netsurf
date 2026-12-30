@@ -1,7 +1,6 @@
 # NetSurf for KolibriOS
 
-This is a port of NetSurf to KolibriOS, for small computers such as the Eee PC
-701. It uses SpiderMonkey, the JavaScript engine of Firefox. The browser is one
+This is a port of NetSurf to KolibriOS. It uses SpiderMonkey, the JavaScript engine of Firefox. The browser is one
 KolibriOS program and runs on the stock kernel.
 
 It is a fork and not a version of the NetSurf project. Please do not report its
@@ -19,6 +18,13 @@ of free disk space.
 The result is `build/native/br/floppy.img` and `build/native/br/disk.img` in this
 folder. The first build compiles SpiderMonkey and takes a while. `DEBUG=1` sends
 the log to COM1.
+
+The program runs on all 32 bit x86 processors with SSE2.
+`TARGET_CPU=pentium-m` makes it for one processor, with a name that gcc, Rust and
+FFmpeg know. Remove the `build` folder before you choose another one.
+
+`FLOPPY_FILES=FOLDER` adds the files of a folder to the floppy image, for example
+a driver as `DRIVERS/NAME.SYS`.
 
 The build downloads the source of Firefox, FFmpeg, HarfBuzz and musl, and the NetSurf
 libraries with the versions in `sources.txt`. Six libraries are forks with
@@ -43,8 +49,10 @@ folder on the disk of KolibriOS, and start `NETSURF`. Settings are saved in
   only H.264 and AAC.
 - **FASM**: `NETSURF` is a small loader (`sys/boot.asm`) that reads the browser
   from `NETSURF.BIN`. The rows of images, text and filled shapes are drawn by
-  `rows.asm` in libnsfb, which uses SSE2. `media_rows.asm` gives the pictures of
-  videos their size and colours.
+  `rows.asm` in libnsfb, and `kolibri.asm` in libnsfb copies them to the screen.
+  `sys/media_rows.asm` gives the pictures of videos their size and colours. All
+  use SSE2. The build turns them on with `NSFB_FASM` for libnsfb and
+  `NETSURF_FASM` for NetSurf. Other builds use C code, which gives the same pixels.
 - `netsurf.dat` holds the fonts, the certificates and other files that the
   browser reads.
 
@@ -84,7 +92,7 @@ scripts can give the data in parts (Media Source Extensions).
 ## Drawing on the screen
 
 The kernel function that draws a picture (65) handles every pixel on its own. The
-browser writes to the screen memory itself, with SSE2 (`rows.asm` in libnsfb).
+browser writes to the screen memory itself, with SSE2 (`kolibri.asm` in libnsfb).
 In QEMU a full window of 983x653 takes 0.3 ms instead of 1.1 ms on average.
 
 The kernel still draws in these cases:
@@ -105,7 +113,7 @@ window.
 ## Mobile sites
 
 Click the phone in the toolbar to get the version of sites for phones. It often
-fits the small screen of an Eee PC better. Click it again to go back to the
+fits a small screen better. Click it again to go back to the
 normal version. The choice is for all sites. It is written to the disk at once
 and kept when the disk can be written.
 
@@ -122,8 +130,8 @@ A site without a mobile version looks the same with or without it.
 Click the "A" in the toolbar to change the size of pages. There are three steps:
 
 - 100%: the full size.
-- 80%: on a screen of 800x480, pages see a window that is 1000 pixels wide.
-- 62.5%: on a screen of 800x480, pages see a window that is 1280 pixels wide.
+- 80%: on a screen of 800 pixels, pages see a window that is 1000 pixels wide.
+- 62.5%: on a screen of 800 pixels, pages see a window that is 1280 pixels wide.
   Many sites then show their layout for a computer.
 
 The choice is kept with the ones of the two other buttons, in the option
@@ -228,7 +236,7 @@ also waits for data and not only for the next 10 ms step.
 - Emoji are not drawn in a `<canvas>`.
 - Spectre protection of the engine is on. It costs some speed.
 - No sandbox: a bug in the browser gives a page control of the program.
-- Not tested on a real Eee PC 701, only in QEMU. The smallest screen that was
+- Not tested on a real computer, only in QEMU. The smallest screen that was
   tested is 640x480.
 
 ## Tests
@@ -243,7 +251,8 @@ The build copies the tools of `tests/linux/` to `build/ns/`:
 - `pages/change.html`, `pages/changes.html`: time of small changes in large pages
 - `prof/run.sh`: shows where the time goes
 - `regr.sh`: runs all CSS tests, `rerun.sh` repeats what got worse
-- `bench/run.sh`: speed of the drawing, and FASM against C code pixel by pixel
+- `bench/run.sh`, `bench/path.sh`, `bench/media.sh`: speed of the drawing, and
+  FASM against C code pixel by pixel
 
 Acid, web-platform-tests and Speedometer are not included.
 `scripts/page.sh` opens a page in QEMU.

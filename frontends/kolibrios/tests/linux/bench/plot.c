@@ -85,8 +85,7 @@ static void measure(const char *name, void (*f)(void))
 		if (t < best)
 			best = t;
 	}
-	printf("%-10s %6.2f cycles per pixel, %6.2f ms per screen at 900 MHz\n", name,
-			(double)best / (W * H), best / 900e3);
+	printf("%-10s %6.2f cycles per pixel\n", name, (double)best / (W * H));
 }
 
 int main(void)

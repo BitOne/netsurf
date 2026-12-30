@@ -4,6 +4,7 @@
 # scripts/in sh ../../scripts/build-libc.sh
 # LOCKS=1 keeps the lock prefixes, see build-engine.sh.
 set -e
+. "$(dirname "$0")/cpu.sh"
 P=$(cd "$(dirname "$0")/.." && pwd)
 W=$P/build/native
 SRC=$W/src/musl-kos
@@ -31,7 +32,7 @@ OMIT=-Wa,-momit-lock-prefix=yes
 [ -z "$LOCKS" ] || OMIT=
 [ -f omit ] && [ "$(cat omit)" = "$OMIT" ] || rm -rf obj config.mak
 echo "$OMIT" > omit
-[ -f config.mak ] || CC=gcc AR=ar RANLIB=ranlib CFLAGS="-O2 -march=pentium-m -mno-tls-direct-seg-refs \
+[ -f config.mak ] || CC=gcc AR=ar RANLIB=ranlib CFLAGS="-O2 $MARCH -mno-tls-direct-seg-refs \
 	-fno-stack-protector -fno-pic -fno-pie -ffunction-sections -fdata-sections \
 	$OMIT" \
 	"$SRC/configure" --target=i386 --disable-shared --prefix="$W/libc"
