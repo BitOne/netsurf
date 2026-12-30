@@ -70,6 +70,9 @@
 /** How late a picture is when the decoder starts to leave some out */
 #define LATE 80000
 
+/** Samples that a decoder can take before it gives the picture of the first */
+#define REORDER 32
+
 /** Size of the stack of the thread */
 #define STACK (1024 * 1024)
 
@@ -245,6 +248,16 @@ static void find_limit(struct media *m)
 	m->limit = last;
 }
 
+/** Forget the pictures that wait. Needs the lock. */
+static void drop_pictures(struct media *m)
+{
+	while (m->count > 0) {
+		av_freep(&m->pictures[m->first].p);
+		m->first = (m->first + 1) % PICTURES;
+		m->count--;
+	}
+}
+
 /* Samples. All of this needs the lock. */
 
 /** Remove the samples from one place up to another. */
@@ -354,6 +367,25 @@ static void take_sample(void *pw, struct media_sample *s)
 	m->changed = true;
 }
 
+/** Find the picture that is still on the screen when the one at a place comes
+ * after a time. Gives the same place if there is none. */
+static int find_shown(const struct samples *l, int at, int64_t t)
+{
+	int64_t last = INT64_MIN;
+	int i, found = at;
+
+	if (at >= l->count || l->s[at]->pts <= t)
+		return at;
+	for (i = at - 1; i >= max(at - REORDER, 0) && l->s[i + 1]->dts <=
+			l->s[i]->dts + l->s[i]->length + GAP; i--) {
+		if (l->s[i]->pts <= t && l->s[i]->pts > last) {
+			last = l->s[i]->pts;
+			found = i;
+		}
+	}
+	return found;
+}
+
 /** Set the next samples to decode for a time. */
 static void aim(struct media *m, int64_t t)
 {
@@ -372,6 +404,14 @@ static void aim(struct media *m, int64_t t)
 		}
 		if (i == l->count)
 			l->next = l->count;
+		if (kind != MEDIA_VIDEO)
+			continue;
+		i = find_shown(l, i, t);
+		if (i >= l->next)
+			continue;
+		while (i > 0 && l->s[i]->key == false)
+			i--;
+		l->next = i;
 	}
 }
 
@@ -555,6 +595,20 @@ static bool make_picture(struct worker *w, struct picture *p, int width,
 	return true;
 }
 
+/** Tell if there is a later picture than this one for a time. Needs the lock. */
+static bool is_early(const struct samples *l, int64_t pts, int64_t time)
+{
+	int i;
+
+	if (pts >= time)
+		return false;
+	for (i = max(l->next - REORDER, 0); i < l->count &&
+			l->s[i]->dts <= time + GAP; i++)
+		if (l->s[i]->pts > pts && l->s[i]->pts <= time + 1000)
+			return true;
+	return false;
+}
+
 /** Take a picture from the decoder. Needs the lock like feed(). */
 static bool take_picture(struct media *m, struct worker *w)
 {
@@ -563,6 +617,7 @@ static bool take_picture(struct media *m, struct worker *w)
 	unsigned int seeks = m->seeks;
 	int width, height, result;
 	int64_t now;
+	bool early;
 
 	if (d->context == NULL)
 		return false;
@@ -572,9 +627,11 @@ static bool take_picture(struct media *m, struct worker *w)
 	if (result < 0)
 		return false;
 	now = place_of(m);
-	if (w->frame->pts + 1000 < w->from[MEDIA_VIDEO] || (m->moving && m->showed &&
+	early = is_early(&m->samples[MEDIA_VIDEO], w->frame->pts,
+			w->from[MEDIA_VIDEO]);
+	if (early || (m->moving && m->showed &&
 			w->frame->pts < now - LATE && m->dropped % 8 != 7)) {
-		if (w->frame->pts + 1000 >= w->from[MEDIA_VIDEO])
+		if (early == false)
 			m->dropped++;
 		av_frame_unref(w->frame);
 		return true;
@@ -764,6 +821,25 @@ static void run_clock(struct media *m, const struct worker *w)
 		set_moving(m, true);
 }
 
+/** Decode the last picture after a jump to the end. Needs the lock. */
+static void aim_at_last(struct media *m, struct worker *w)
+{
+	struct samples *l = &m->samples[MEDIA_VIDEO];
+	int64_t last = INT64_MIN;
+	int i;
+
+	if (m->finished == false || l->next < l->count)
+		return;
+	for (i = l->count - 1; i >= 0; i--) {
+		last = max(last, l->s[i]->pts);
+		if (l->s[i]->key) {
+			l->next = i;
+			w->from[MEDIA_VIDEO] = min(m->base, last);
+			return;
+		}
+	}
+}
+
 /** Forget what was decoded, for a jump. */
 static void start_again(struct media *m, struct worker *w)
 {
@@ -778,15 +854,12 @@ static void start_again(struct media *m, struct worker *w)
 			avcodec_flush_buffers(w->decoders[kind].context);
 		w->decoders[kind].drained = false;
 	}
-	while (m->count > 0) {
-		av_freep(&m->pictures[m->first].p);
-		m->first = (m->first + 1) % PICTURES;
-		m->count--;
-	}
+	drop_pictures(m);
 	m->pcm_count = 0;
 	if (m->sounding)
 		media_sound_reset(&m->sound);
 	aim(m, m->base);
+	aim_at_last(m, w);
 }
 
 /** Wait for a change, but not longer than some milliseconds. */
@@ -1150,6 +1223,7 @@ void html_media_drop(dom_node *n, unsigned int source)
 	m->finished = false;
 	m->changed = true;
 	m->seeks++;
+	drop_pictures(m);
 	pthread_cond_signal(&m->wake);
 	pthread_mutex_unlock(&m->lock);
 }
@@ -1219,6 +1293,7 @@ void html_media_seek(dom_node *n, int64_t time)
 	set_moving(m, false);
 	set_place(m, time);
 	m->seeks++;
+	drop_pictures(m);
 	m->showed = m->ended = false;
 	m->changed = true;
 	pthread_cond_signal(&m->wake);

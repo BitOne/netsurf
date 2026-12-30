@@ -249,6 +249,7 @@ The build copies the tools of `tests/linux/` to `build/ns/`:
 - `pages/fuzz.html`, `pages/fuzzp.html`: change a page at random and compare the
   styles or the picture with a new copy
 - `pages/change.html`, `pages/changes.html`: time of small changes in large pages
+- `pages/seek.html`: jumps in videos that are not playing
 - `prof/run.sh`: shows where the time goes
 - `regr.sh`: runs all CSS tests, `rerun.sh` repeats what got worse
 - `bench/run.sh`, `bench/path.sh`, `bench/media.sh`: speed of the drawing, and

@@ -1,0 +1,18 @@
+<!DOCTYPE html><title>Seek</title><style>video,i{display:inline-block;width:60px;height:24px;vertical-align:top}p{margin:4px}</style>
+<!-- Picture N of seek.mp4 has the brightness 16 + 7 * N and starts at N / 10
+seconds. Picture 29 stays until picture 30 at 3.8 s. No video is played. Each
+video goes to the times of its line and has to look like the box next to it. -->
+<body><script>
+for (const [picture, ...times] of [[10, 1], [5, .55], [24, 2.4], [0, 1, 0], [29, 2.95],
+	[29, 3.5], [30, 3.85], [12, 3.5, 1.2], [30, 99], [3, 99, .31], [20, .5, 1, 2.05]]) {
+	const line = document.createElement("p"), v = document.createElement("video");
+	const box = document.createElement("i"), grey = Math.round(7 * picture * 255 / 219);
+	box.style.background = `rgb(${grey},${grey},${grey})`;
+	v.muted = true;
+	v.src = "seek.mp4";
+	line.append(v, box, ` picture ${picture} at ${times.join(" s, ")} s`);
+	document.body.append(line);
+	v.onloadeddata = () => times.forEach((t, i) =>
+		setTimeout(() => { v.currentTime = t; }, 500 + i * 700));
+}
+</script>
