@@ -207,20 +207,18 @@ void html_forget_event_nodes(html_content *html)
 /** Find the innermost element at a point of the page. */
 static dom_node *element_at(html_content *html, int x, int y, bool *frame)
 {
-	dom_node_type type;
-	dom_node *found = NULL;
+	dom_node *found = NULL, *element;
 	struct box *box;
 	int bx = 0, by = 0;
 
 	*frame = false;
 	box = html_layer_at_point(html, x, y, &bx, &by);
 	while (box != NULL) {
-		if (box->node != NULL && (box->style == NULL ||
+		element = box_element(box);
+		if (element != NULL && (box->style == NULL ||
 				css_computed_visibility(box->style) !=
-				CSS_VISIBILITY_HIDDEN) &&
-				dom_node_get_node_type(box->node, &type) ==
-				DOM_NO_ERR && type == DOM_ELEMENT_NODE) {
-			found = box->node;
+				CSS_VISIBILITY_HIDDEN)) {
+			found = element;
 			*frame = box->iframe != NULL || (box->object != NULL &&
 				content_get_type(box->object) == CONTENT_HTML);
 		}
