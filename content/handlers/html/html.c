@@ -1701,21 +1701,17 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 	html_content *html = (html_content *) c;
 
 	struct box *box;
-	struct box *next;
+	struct box *deepest = NULL;
 	int box_x = 0, box_y = 0;
-	bool handled_scroll = false;
 
-	box = html_layer_at_point(html, x, y, &box_x, &box_y);
-
-	/* TODO: invert order; visit deepest box first */
-
-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
-			&box_x, &box_y)) != NULL) {
-		box = next;
-
+	for (box = html_layer_at_point(html, x, y, &box_x, &box_y);
+			box != NULL;
+			box = box_at_point(&html->unit_len_ctx, box, x, y,
+					&box_x, &box_y)) {
 		if (box->style && css_computed_visibility(box->style) ==
 				CSS_VISIBILITY_HIDDEN)
 			continue;
+		deepest = box;
 
 		/* Pass into iframe */
 		if (box->iframe) {
@@ -1741,16 +1737,28 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
 				box->object, x - box_x, y - box_y,
 				scrx, scry) == true)
 			return true;
+	}
 
-		/* Handle box scrollbars */
-		if (box->scroll_y && scrollbar_scroll(box->scroll_y, scry))
+	/* Scroll the innermost box that can still move. Only the window is
+	 * around a fixed box. */
+	for (box = deepest; box != NULL; box = box->parent) {
+		bool handled_scroll = false;
+
+		if (box->scroll_y && box_overflow_y(box) !=
+				CSS_OVERFLOW_HIDDEN &&
+				scrollbar_scroll(box->scroll_y, scry))
 			handled_scroll = true;
 
-		if (box->scroll_x && scrollbar_scroll(box->scroll_x, scrx))
+		if (box->scroll_x && box_overflow_x(box) !=
+				CSS_OVERFLOW_HIDDEN &&
+				scrollbar_scroll(box->scroll_x, scrx))
 			handled_scroll = true;
 
-		if (handled_scroll == true)
+		if (handled_scroll)
 			return true;
+		if (box->style && css_computed_position(box->style) ==
+				CSS_POSITION_FIXED)
+			break;
 	}
 
 	return false;
