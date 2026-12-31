@@ -407,6 +407,10 @@ box_move_xy(struct box *b, enum box_walk_dir dir, int *x, int *y)
 	case BOX_WALK_PARENT:
 		move_into(b, x, y, -1);
 		rb = b->parent;
+		if (rb != NULL) {
+			*x += box_scroll_x(rb);
+			*y += box_scroll_y(rb);
+		}
 		break;
 
 	case BOX_WALK_FLOAT_CHILDREN:
@@ -481,6 +485,8 @@ box_next_xy(struct box *b, int *x, int *y, bool skip_children)
 		*y = ty;
 		return n;
 	}
+	*x += box_scroll_x(b);
+	*y += box_scroll_y(b);
 
  skip_children:
 	if (b->flags & SEARCH_ROOT)
@@ -922,13 +928,16 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 		}
 		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
 				       &physically)) {
+			skip_children = layout_contain_hides(box) &&
+					(physically == false ||
+					box_takes_pointer(box) == false);
+			if (skip_children)
+				continue;
 			*box_x -= box_scroll_x(box);
 			*box_y -= box_scroll_y(box);
 
 			if (physically && box_takes_pointer(box))
 				return box;
-
-			skip_children = layout_contain_hides(box);
 		} else {
 			skip_children = true;
 		}
@@ -1135,8 +1144,10 @@ int box_hits(const css_unit_ctx *unit_len_ctx, struct box *box, int x, int y,
 		} else if (box_contains_point(unit_len_ctx, box, x - box_x,
 				y - box_y, &physically)) {
 			skip = layout_contain_hides(box);
-			box_x -= box_scroll_x(box);
-			box_y -= box_scroll_y(box);
+			if (skip == false) {
+				box_x -= box_scroll_x(box);
+				box_y -= box_scroll_y(box);
+			}
 			if (physically && box_takes_pointer(box))
 				out[count++] = box;
 		}

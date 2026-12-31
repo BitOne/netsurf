@@ -80,7 +80,7 @@ void html_layers_stick(struct html_content *c);
 /**
  * Find the box at which a search for a point must begin.
  *
- * \param box_x,box_y  set to the position of the box
+ * \param box_x,box_y  set to the position of the box, less what it is scrolled
  */
 struct box *html_layer_at_point(struct html_content *c, int x, int y,
 		int *box_x, int *box_y);

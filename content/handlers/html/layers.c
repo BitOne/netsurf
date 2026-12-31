@@ -700,14 +700,22 @@ int html_layer_round_clips(const html_content *c,
 static struct box *search(html_content *c, int context, int x, int y,
 		int *box_x, int *box_y);
 
+/** Whether a point is in what a box holds. */
+static bool has_box_at(html_content *c, struct box *b, int bx, int by, int x,
+		int y)
+{
+	bx -= box_scroll_x(b);
+	by -= box_scroll_y(b);
+	return box_at_point(&c->unit_len_ctx, b, x, y, &bx, &by) != NULL;
+}
+
 /** Whether a point is in a box or in what the box holds. */
 static bool is_in(html_content *c, struct box *b, int bx, int by, int x, int y)
 {
 	return (box_takes_pointer(b) && x >= bx && y >= by && x < bx + b->padding[LEFT] + b->width +
 			b->padding[RIGHT] && y < by + b->padding[TOP] +
 			b->height + b->padding[BOTTOM]) ||
-			box_at_point(&c->unit_len_ctx, b, x, y, &bx, &by) !=
-			NULL;
+			has_box_at(c, b, bx, by, x, y);
 }
 
 /** Whether a clip path hides a pixel, from the place of the box. */
@@ -840,6 +848,8 @@ static struct box *search(html_content *c, int context, int x, int y,
 static bool is_seen(html_content *c, struct box *box, int x, int y,
 		int box_x, int box_y)
 {
+	box_x -= box_scroll_x(box);
+	box_y -= box_scroll_y(box);
 	while (box != NULL && ((box->node == NULL && box->text == NULL) ||
 			(box->style != NULL &&
 			css_computed_visibility(box->style) ==
@@ -870,8 +880,11 @@ struct box *html_layer_at_point(html_content *c, int x, int y,
 	}
 	for (i = 0; i < count; i++)
 		hidden[i]->flags &= ~PASSED;
-	if (found != NULL)
+	if (found != NULL) {
+		*box_x -= box_scroll_x(found);
+		*box_y -= box_scroll_y(found);
 		return found;
+	}
 	*box_x = c->layout->margin[LEFT];
 	*box_y = c->layout->margin[TOP];
 	return c->layout;
