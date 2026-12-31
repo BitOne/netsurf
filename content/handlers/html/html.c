@@ -696,6 +696,24 @@ html_create(const content_handler *handler,
 }
 
 
+/**
+ * Let go of the document of a page.
+ *
+ * A script of another page can keep the document, so it must no longer point
+ * to this page.
+ */
+static void forget_document(html_content *html)
+{
+	void *old = NULL;
+
+	if (html->document == NULL)
+		return;
+	dom_node_set_user_data(html->document,
+			corestring_dom___ns_key_html_content_data, NULL,
+			NULL, &old);
+	dom_node_unref(html->document);
+	html->document = NULL;
+}
 
 static nserror
 html_process_encoding_change(struct content *c,
@@ -736,9 +754,7 @@ html_process_encoding_change(struct content *c,
 		html->jsthread = NULL;
 	}
 
-	if (html->document != NULL) {
-		dom_node_unref(html->document);
-	}
+	forget_document(html);
 
 	parse_params.enc = html->encoding;
 	parse_params.fix_enc = true;
@@ -1400,10 +1416,7 @@ static void html_destroy(struct content *c)
 		html->parser = NULL;
 	}
 
-	if (html->document != NULL) {
-		dom_node_unref(html->document);
-		html->document = NULL;
-	}
+	forget_document(html);
 
 	if (html->title != NULL) {
 		dom_node_unref(html->title);
