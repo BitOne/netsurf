@@ -28,6 +28,7 @@
 #include <libnsfb_event.h>
 
 #include "utils/log.h"
+#include "utils/utf8.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plotters.h"
 
@@ -308,6 +309,10 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int fh;
 	int border;
 	bool caret_moved = false;
+	int ucs4;
+	int next;
+	char utf8[6];
+	int bytes;
 
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
@@ -349,11 +354,12 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	case NSFB_KEY_BACKSPACE:
 		if (widget->u.text.idx <= 0)
 			break;
-		memmove(widget->u.text.text + widget->u.text.idx - 1,
+		next = utf8_prev(widget->u.text.text, widget->u.text.idx);
+		memmove(widget->u.text.text + next,
 				widget->u.text.text + widget->u.text.idx,
 				widget->u.text.len - widget->u.text.idx);
-		widget->u.text.idx--;
-		widget->u.text.len--;
+		widget->u.text.len -= widget->u.text.idx - next;
+		widget->u.text.idx = next;
 		widget->u.text.text[widget->u.text.len] = 0;
 
 		fb_font_width(&font_style, widget->u.text.text,
@@ -365,10 +371,13 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	case NSFB_KEY_DELETE:
 		if (widget->u.text.idx >= widget->u.text.len)
 			break;
+		next = utf8_next(widget->u.text.text, widget->u.text.len,
+				widget->u.text.idx);
 		memmove(widget->u.text.text + widget->u.text.idx,
-				widget->u.text.text + widget->u.text.idx + 1,
-				widget->u.text.len - widget->u.text.idx);
-		widget->u.text.len--;
+				widget->u.text.text + next,
+				widget->u.text.len - next);
+		widget->u.text.len -= next - widget->u.text.idx;
+		widget->u.text.text[widget->u.text.len] = 0;
 
 		fb_font_width(&font_style, widget->u.text.text,
 				widget->u.text.len, &widget->u.text.width);
@@ -383,7 +392,10 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	case NSFB_KEY_RIGHT:
 		if (widget->u.text.idx < widget->u.text.len) {
 			if (modifier == FBTK_MOD_CLEAR)
-				widget->u.text.idx++;
+				widget->u.text.idx = utf8_next(
+						widget->u.text.text,
+						widget->u.text.len,
+						widget->u.text.idx);
 			else
 				widget->u.text.idx = widget->u.text.len;
 
@@ -394,7 +406,9 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	case NSFB_KEY_LEFT:
 		if (widget->u.text.idx > 0) {
 			if (modifier == FBTK_MOD_CLEAR)
-				widget->u.text.idx--;
+				widget->u.text.idx = utf8_prev(
+						widget->u.text.text,
+						widget->u.text.idx);
 			else
 				widget->u.text.idx = 0;
 
@@ -456,20 +470,25 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			break;
 		}
 
+		ucs4 = fbtk_keycode_to_ucs4(value, modifier);
+		if (ucs4 < ' ')
+			break;
+		bytes = utf8_from_ucs4(ucs4, utf8);
+
 		/* allow for new character and null */
-		temp = realloc(widget->u.text.text, widget->u.text.len + 2);
+		temp = realloc(widget->u.text.text,
+				widget->u.text.len + bytes + 1);
 		if (temp == NULL) {
 			break;
 		}
 
 		widget->u.text.text = temp;
-		memmove(widget->u.text.text + widget->u.text.idx + 1,
+		memmove(widget->u.text.text + widget->u.text.idx + bytes,
 				widget->u.text.text + widget->u.text.idx,
 				widget->u.text.len - widget->u.text.idx);
-		widget->u.text.text[widget->u.text.idx] =
-				fbtk_keycode_to_ucs4(value, modifier);
-		widget->u.text.idx++;
-		widget->u.text.len++;
+		memcpy(widget->u.text.text + widget->u.text.idx, utf8, bytes);
+		widget->u.text.idx += bytes;
+		widget->u.text.len += bytes;
 		widget->u.text.text[widget->u.text.len] = '\0';
 
 		fb_font_width(&font_style, widget->u.text.text,
