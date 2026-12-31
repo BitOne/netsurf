@@ -439,6 +439,14 @@ void fbtk_reposition_hscroll(fbtk_widget_t *scrollh,
 void fbtk_map_hscroll(fbtk_widget_t *scrollh, bool mapped);
 
 /**
+ * Show or hide a vertical scroll widget with its buttons
+ *
+ * @param scrollv  the vertical scroll widget
+ * @param mapped   whether it is shown
+ */
+void fbtk_map_vscroll(fbtk_widget_t *scrollv, bool mapped);
+
+/**
  * Move and/or resize a vertical scroll widget
  *
  * @param scrollv  the vertical scroll widget

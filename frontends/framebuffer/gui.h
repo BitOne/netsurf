@@ -54,6 +54,9 @@ struct gui_window {
 	struct fbtk_widget_s *load_bar;
 	int load_step; /**< Filled part in 1/1000, 0 when nothing loads */
 
+	/** The page does not let the user scroll it up or down */
+	bool still_y;
+
 	int throbber_index;
 
 	struct gui_window *next;

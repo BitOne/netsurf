@@ -278,6 +278,26 @@ user_scroll_x(struct gui_window *gw, int x, bool abs)
 		widget_scroll_x(gw, x, abs);
 }
 
+/**
+ * Scroll up or down for a key.
+ *
+ * When the window does not move, scroll what is in the middle of it.
+ */
+static void
+key_scroll_y(struct gui_window *gw, int y)
+{
+	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
+	int before = bwidget->scrolly + bwidget->pany;
+
+	user_scroll_y(gw, y, false);
+	if (bwidget->scrolly + bwidget->pany == before)
+		browser_window_scroll_at_point(gw->bw,
+				bwidget->scrollx +
+				fbtk_get_width(gw->browser) / 2,
+				bwidget->scrolly +
+				fbtk_get_height(gw->browser) / 2, 0, y);
+}
+
 static void
 fb_pan(fbtk_widget_t *widget,
        struct browser_widget_s *bwidget,
@@ -939,15 +959,15 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		case NSFB_KEY_PAGEUP:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_PAGE_UP) == false)
-				user_scroll_y(gw, -fbtk_get_height(
-						gw->browser), false);
+				key_scroll_y(gw, -fbtk_get_height(
+						gw->browser));
 			break;
 
 		case NSFB_KEY_PAGEDOWN:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_PAGE_DOWN) == false)
-				user_scroll_y(gw, fbtk_get_height(
-						gw->browser), false);
+				key_scroll_y(gw, fbtk_get_height(
+						gw->browser));
 			break;
 
 		case NSFB_KEY_RIGHT:
@@ -1001,13 +1021,13 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		case NSFB_KEY_UP:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_UP) == false)
-				user_scroll_y(gw, -100, false);
+				key_scroll_y(gw, -100);
 			break;
 
 		case NSFB_KEY_DOWN:
 			if (browser_window_key_press(gw->bw,
 					NS_KEY_DOWN) == false)
-				user_scroll_y(gw, 100, false);
+				key_scroll_y(gw, 100);
 			break;
 
 		case NSFB_KEY_MINUS:
@@ -2079,7 +2099,8 @@ create_normal_browser_window(struct gui_window *gw, int furniture_width)
  * Give the parts of a window their places.
  *
  * On the full screen there is only the page with its vertical scrollbar, and
- * the toolbar while it is shown.
+ * the toolbar while it is shown. A page that can not be scrolled gets the
+ * place of the vertical scrollbar.
  */
 static void
 place_window_parts(struct gui_window *gw, int furniture_width)
@@ -2124,8 +2145,9 @@ place_window_parts(struct gui_window *gw, int furniture_width)
 	fbtk_reposition_vscroll(gw->vscroll,
 			width - furniture_width,
 			toolbar_height, furniture_width, height);
+	fbtk_map_vscroll(gw->vscroll, !gw->still_y);
 	fbtk_set_pos_and_size(gw->browser, 0, toolbar_height,
-			width - furniture_width, height);
+			gw->still_y ? width : width - furniture_width, height);
 	fbtk_request_redraw(gw->window);
 }
 
@@ -2349,6 +2371,11 @@ gui_window_update_extent(struct gui_window *gw)
 		w = fbtk_get_width(gw->browser);
 	if (still_y)
 		h = fbtk_get_height(gw->browser);
+	if (still_y != gw->still_y) {
+		gw->still_y = still_y;
+		place_window_parts(gw, nsoption_int(fb_furniture_size));
+		browser_window_schedule_reformat(gw->bw);
+	}
 
 	fbtk_set_scroll_parameters(gw->hscroll, 0, w,
 			fbtk_get_width(gw->browser), 100);

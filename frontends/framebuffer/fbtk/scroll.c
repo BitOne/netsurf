@@ -294,6 +294,17 @@ fbtk_reposition_vscroll(fbtk_widget_t *vscroll,
 			width, scrolld.height);
 }
 
+/* exported function documented in fbtk.h */
+void
+fbtk_map_vscroll(fbtk_widget_t *vscroll, bool mapped)
+{
+	assert(vscroll->type == FB_WIDGET_TYPE_VSCROLL);
+
+	fbtk_set_mapping(vscroll, mapped);
+	fbtk_set_mapping(vscroll->u.scroll.btnul, mapped);
+	fbtk_set_mapping(vscroll->u.scroll.btndr, mapped);
+}
+
 /* Horizontal scroll widget */
 
 static int
