@@ -348,7 +348,7 @@ class Event {
 						e[DISPATCH] ===
 						Event.prototype[DISPATCH])
 					throw new TypeError("Not an Event");
-				return e[DISPATCH](target);
+				return e[DISPATCH](target, shadowUsed);
 			}
 			if (e.#dispatching || !e.#ready)
 				throw domError(11);
@@ -398,7 +398,8 @@ class Event {
 		};
 	}
 }
-hide(Event.prototype, DISPATCH, function (target) {
+hide(Event.prototype, DISPATCH, function (target, shadow) {
+	shadowUsed ||= shadow === true;
 	return dispatchEvent(target, this);
 });
 constants(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2,
