@@ -581,9 +581,12 @@ class Range extends AbstractRange {
 	}
 	createContextualFragment(markup) {
 		const n = this.#start;
-		const f = parseFragment(n.nodeType === 1 ? n :
-			n.parentElement || document.body, markup);
-		return f;
+		const d = n.nodeType === 9 ? n : n.ownerDocument;
+		let context = n.nodeType === 1 ? n : n.parentElement;
+		if (context === null || (context.localName === "html" &&
+				context instanceof HTMLHtmlElement))
+			context = d.createElement("body");
+		return parseFragment(context, markup);
 	}
 	getBoundingClientRect() {
 		const list = rangeRects(this).filter((r, i, all) =>
