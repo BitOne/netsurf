@@ -89,8 +89,10 @@ handlers.wake = () => {
 		for (const f of list)
 			if (!f.cancelled)
 				guarded(f.callback, window, [stamp]);
-		for (const o of [...boxObservers])
-			checkBoxes(o);
+		const moves = boxObservers.size > 0 ? $.moves() : -1;
+		if (moves >= 0)
+			for (const o of [...boxObservers])
+				checkBoxes(o, moves);
 		if (boxObservers.size > 0 && frames.length === 0)
 			addTimer(planFrame, 200, [], false);
 	}

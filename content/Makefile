@@ -11,7 +11,8 @@ S_CONTENT :=			\
 	textsearch.c		\
 	urldb.c			\
 	no_backing_store.c	\
-	file_backing_store.c
+	file_backing_store.c \
+	quiet.c
 
 # Make filesystem backing store available
 ifeq ($(NETSURF_FS_BACKING_STORE),YES)

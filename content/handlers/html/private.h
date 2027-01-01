@@ -355,6 +355,12 @@ typedef struct html_content {
 	bool loaded;
 	/** Duration of the last update in milliseconds */
 	int rebuild_ms;
+	/** The planned update waits longer because scripts are busy */
+	bool rebuild_rests;
+	/** Observers look at the boxes, these stay as they are */
+	bool observed;
+	/** The update that observers have seen */
+	unsigned int observed_build;
 
 	/** Browser window containing this document, or NULL if not open. */
 	struct browser_window *bw;

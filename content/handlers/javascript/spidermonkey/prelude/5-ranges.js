@@ -923,19 +923,29 @@ class BoxObserver {
 		boxObservers.delete(this);
 	}
 	takeRecords() { return []; }
-	/** Look at the targets, unless nothing moved since the last time. */
-	static check(self) {
-		const moves = $.moves();
+	/**
+	 * Look at the targets, unless nothing moved since the last time. They
+	 * are seen as the last layout has them. Those that it does not have
+	 * yet wait for the next one.
+	 */
+	static check(self, moves) {
 		if (self.#moves === moves)
 			return;
-		self.#moves = moves;
+		const old = $.observeBoxes(true);
+		self.#moves = old ? -1 : moves;
 		const list = [];
-		for (const [target, before] of self.#last) {
-			const [key, entry] = self.#make(target);
-			if (key === before)
-				continue;
-			self.#last.set(target, key);
-			list.push(entry());
+		try {
+			for (const [target, before] of self.#last) {
+				if (old && before === null && !$.rect(target))
+					continue;
+				const [key, entry] = self.#make(target);
+				if (key === before)
+					continue;
+				self.#last.set(target, key);
+				list.push(entry());
+			}
+		} finally {
+			$.observeBoxes(false);
 		}
 		if (list.length > 0)
 			self.#callback.call(self, list, self);

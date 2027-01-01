@@ -1547,6 +1547,8 @@ html_mouse_action(struct content *c,
 		return mouse_action_select_menu(html, bw, mouse, x, y);
 	}
 
+	if (mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_CLICK_1))
+		html_hurry(html);
 	script = html_script_mouse(html, mouse, x, y);
 	if (script == HTML_SCRIPT_CANCELLED) {
 		return NSERROR_OK;
@@ -1663,6 +1665,7 @@ bool html_keypress(struct content *c, uint32_t key)
 	if (html->focus_type == HTML_FOCUS_CONTENT) {
 		return content_keypress(html->focus_owner.content->object, key);
 	}
+	html_hurry(html);
 	if (html_script_key(html, key)) {
 		return true;
 	}

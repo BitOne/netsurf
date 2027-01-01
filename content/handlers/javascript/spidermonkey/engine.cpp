@@ -60,6 +60,8 @@
 #include "selectors.h"
 
 extern "C" {
+#include <nsutils/time.h>
+#include "content/quiet.h"
 #include "utils/errors.h"
 #include "javascript/js.h"
 #include "javascript/content.h"
@@ -124,6 +126,8 @@ static JSContext *context;
 static std::unordered_set<jsthread *> live_threads;
 static JS::PersistentRootedObject *first_global;
 static RefPtr<JS::Stencil> *prelude_stencil;
+static script_cache_entry prelude_entry;
+static bool prelude_learns;	/**< the first page collects its functions */
 static std::unordered_set<host_node *> *traced_roots;
 static int depth;
 static uint32_t version;
@@ -617,12 +621,15 @@ static void free_thread(jsthread *t);
 class enter {
 	jsthread *t;
 	JSAutoRealm realm;
+	uint64_t start;
 
 public:
 	explicit enter(jsthread *thread) : t(thread),
 			realm(context, thread->global)
 	{
 		t->in_use++;
+		if (depth == 0)
+			nsu_getmonotonic_ms(&start);
 		depth++;
 		version++;
 	}
@@ -631,8 +638,12 @@ public:
 	{
 		if (JS_IsExceptionPending(context))
 			report(context);
-		if (depth == 1)
+		if (depth == 1) {
+			uint64_t end;
 			js::RunJobs(context);
+			nsu_getmonotonic_ms(&end);
+			quiet_scripts(end - start);
+		}
 		depth--;
 		t->in_use--;
 	}
@@ -1652,6 +1663,18 @@ static bool moves(JSContext *cx, unsigned argc, JS::Value *vp)
 
 	JS::CallArgsFromVp(argc, vp).rval().setNumber(
 			host_moves(t->closed ? nullptr : t->content));
+	return true;
+}
+
+/** Begin or end to look at boxes without new layouts. Tells if the last layout
+ * is out of date. */
+static bool observe_boxes(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	jsthread *t = current(cx);
+
+	args.rval().setBoolean(host_observe(t->closed ? nullptr : t->content,
+			args.get(0).isTrue()));
 	return true;
 }
 
@@ -3061,6 +3084,7 @@ static const JSFunctionSpec services[] = {
 	JS_FN("random", random_bytes, 1, 0),
 	JS_FN("rect", rect, 1, 0),
 	JS_FN("moves", moves, 0, 0),
+	JS_FN("observeBoxes", observe_boxes, 1, 0),
 	JS_FN("skipped", skipped, 1, 0),
 	JS_FN("run", run_text, 2, 0),
 	JS_FN("scrollTo", scroll_to, 3, 0),
@@ -3158,12 +3182,10 @@ void js_initialise(void)
 	JSAutoRealm in(cx, *first_global);
 	JS::CompileOptions compile(cx);
 	compile.setFileAndLine("prelude.js", 1);
-	JS::SourceText<mozilla::Utf8Unit> source;
-	if (source.init(cx, (const char *)prelude_js, prelude_js_len,
-			JS::SourceOwnership::Borrowed))
-		prelude_stencil = new RefPtr<JS::Stencil>(
-				JS::CompileGlobalScriptToStencil(cx, compile,
-				source));
+	prelude_stencil = new RefPtr<JS::Stencil>(script_cache_stencil(cx,
+			compile, (const char *)prelude_js, prelude_js_len,
+			"prelude.js", &prelude_entry));
+	prelude_learns = true;
 	if (JS_IsExceptionPending(cx))
 		report(cx);
 }
@@ -3246,6 +3268,9 @@ static nserror make_thread(browser_window *bw, html_content *content,
 	JS::InstantiateOptions instantiate;
 	JS::RootedScript script(cx, JS::InstantiateGlobalStencil(cx,
 			instantiate, *prelude_stencil));
+	if (script != nullptr && prelude_learns)
+		script_cache_learn(cx, script, *prelude_stencil, prelude_entry);
+	prelude_learns = false;
 	RootedValue function(cx), unused(cx);
 	JS::RootedValueArray<2> args(cx);
 	if (natives != nullptr && script != nullptr &&

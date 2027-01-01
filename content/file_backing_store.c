@@ -43,6 +43,7 @@
 #include "netsurf/misc.h"
 #include "desktop/gui_internal.h"
 #include "content/backing_store.h"
+#include "content/quiet.h"
 
 /** First bytes of a file */
 #define MAGIC 0x324a424fu
@@ -93,6 +94,9 @@ static size_t limit;
 static struct file *files;
 static int file_count;
 static struct object *objects;
+
+/** When the next part is written */
+static struct quiet pause_state;
 
 /** The object that is written, its file and how much is done */
 static struct object *current;
@@ -330,6 +334,8 @@ static void write_timer(void *pw)
 	uint64_t start, end;
 	bool ok;
 
+	if (quiet_now(&pause_state, write_timer) == false)
+		return;
 	timer_runs = false;
 	nsu_getmonotonic_ms(&start);
 	if (current == NULL) {
@@ -356,8 +362,8 @@ static void write_timer(void *pw)
 	}
 	nsu_getmonotonic_ms(&end);
 	timer_runs = true;
-	guit->misc->schedule(max(PART_TIME, (int) (end - start) * PART_REST),
-			write_timer, NULL);
+	quiet_plan(&pause_state, max(PART_TIME, (int) (end - start) *
+			PART_REST), write_timer);
 }
 
 /** Start the store. */
@@ -422,7 +428,7 @@ static nserror store(nsurl *url, enum backing_store_flags flags,
 		o->waits = true;
 		if (timer_runs == false) {
 			timer_runs = true;
-			guit->misc->schedule(SETTLE_TIME, write_timer, NULL);
+			quiet_plan(&pause_state, SETTLE_TIME, write_timer);
 		}
 		return NSERROR_OK;
 	}

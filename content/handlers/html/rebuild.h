@@ -22,6 +22,13 @@ struct dom_node;
 /** Note a change of the document. The layout is updated a little later. */
 void html_dirty(struct html_content *c);
 
+/** Note that the user did something and waits for the answer. Updates come
+ * sooner for some time. */
+void html_hurry(struct html_content *c);
+
+/** Whether a slow update is planned and nobody waits for it. */
+bool html_update_waits(const struct html_content *c);
+
 /** Note that an object arrived. The page is laid out a little later. */
 void html_relayout(struct html_content *c);
 

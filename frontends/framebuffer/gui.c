@@ -46,6 +46,7 @@
 #include "netsurf/cookie_db.h"
 #include "content/backing_store.h"
 #include "content/fetch.h"
+#include "content/quiet.h"
 #include "content/adblock.h"
 
 #include "framebuffer/gui.h"
@@ -94,7 +95,15 @@ struct browser_widget_s {
 			    * needs to pan the window.
 			    */
 	int panx, pany; /**< Panning required. */
+	uint64_t redraw_end; /**< when the last redraw was done */
+	int redraw_ms; /**< how long the last redraw of all took */
+	bool redraw_waits; /**< a redraw of all is planned for later */
 };
+
+/** Redraws that are faster than this do not wait for busy scripts */
+#define SLOW_REDRAW 30
+/** Shortest wait between two redraws of a page while scripts are busy */
+#define BUSY_REDRAW_TIME 700
 
 /** Height of the strip that shows how far a page is loaded */
 #define LOAD_BAR_HEIGHT 3
@@ -160,6 +169,36 @@ fb_queue_redraw(struct fbtk_widget_s *widget, int x0, int y0, int x1, int y1)
 		bwidget->redraw_box.y1 = bwidget->redraw_box.x1 = -(INT_MAX);
 		bwidget->redraw_required = false;
 	}
+}
+
+/** Redraw the parts of a page that waited. */
+static void fb_late_redraw(void *pw)
+{
+	struct fbtk_widget_s *widget = pw;
+	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+
+	bwidget->redraw_waits = false;
+	fbtk_request_redraw(widget);
+}
+
+/** Redraw all of a page. This waits a while after the last time if scripts are
+ * busy, so that a page that loads does not draw each of its steps. */
+static void fb_redraw_page(struct fbtk_widget_s *widget)
+{
+	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+	uint64_t now, next = bwidget->redraw_end + BUSY_REDRAW_TIME;
+	bool busy = bwidget->redraw_ms >= SLOW_REDRAW && quiet_busy();
+
+	nsu_getmonotonic_ms(&now);
+	if (bwidget->redraw_waits && busy)
+		return;
+	if (now >= next || busy == false) {
+		fb_queue_redraw(widget, 0, 0, fbtk_get_width(widget),
+				fbtk_get_height(widget));
+		return;
+	}
+	bwidget->redraw_waits = true;
+	framebuffer_schedule(next - now, fb_late_redraw, widget);
 }
 
 /**
@@ -438,7 +477,9 @@ fb_redraw(fbtk_widget_t *widget,
 		.plot = &fb_plotters
 	};
 	nsfb_t *nsfb = fbtk_get_nsfb(widget);
+	uint64_t start;
 
+	nsu_getmonotonic_ms(&start);
 	x = fbtk_get_absx(widget);
 	y = fbtk_get_absy(widget);
 
@@ -480,6 +521,9 @@ fb_redraw(fbtk_widget_t *widget,
 
 	nsfb_update(fbtk_get_nsfb(widget), &bwidget->redraw_box);
 
+	nsu_getmonotonic_ms(&bwidget->redraw_end);
+	if (clip.y1 - clip.y0 >= fbtk_get_height(widget))
+		bwidget->redraw_ms = bwidget->redraw_end - start;
 	bwidget->redraw_box.y0 = bwidget->redraw_box.x0 = INT_MAX;
 	bwidget->redraw_box.y1 = bwidget->redraw_box.x1 = INT_MIN;
 	bwidget->redraw_required = false;
@@ -525,6 +569,7 @@ static int fb_browser_window_destroy(fbtk_widget_t *widget,
 
 	/* Free private data */
 	browser_widget = fbtk_get_userpw(widget);
+	framebuffer_schedule(-1, fb_late_redraw, widget);
 	free(browser_widget);
 
 	return 0;
@@ -717,6 +762,8 @@ static void framebuffer_run(void)
 			if ((event.type == NSFB_EVENT_CONTROL) &&
 			    (event.value.controlcode ==  NSFB_CONTROL_QUIT))
 				fb_complete = true;
+			if (event.type == NSFB_EVENT_KEY_DOWN)
+				quiet_user();
 		}
 
 		fbtk_redraw(fbtk);
@@ -2410,11 +2457,7 @@ fb_window_invalidate_area(struct gui_window *g, const struct rect *rect)
 				rect->x1 - bwidget->scrollx,
 				rect->y1 - bwidget->scrolly);
 	} else {
-		fb_queue_redraw(g->browser,
-				0,
-				0,
-				fbtk_get_width(g->browser),
-				fbtk_get_height(g->browser));
+		fb_redraw_page(g->browser);
 	}
 	return NSERROR_OK;
 }

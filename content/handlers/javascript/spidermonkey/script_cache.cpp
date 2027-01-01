@@ -35,6 +35,7 @@
 
 extern "C" {
 #include <nsutils/time.h>
+#include "content/quiet.h"
 #include "host.h"
 }
 
@@ -84,6 +85,8 @@ static JSContext *context;
 static std::list<collected *> collecting;
 static std::list<written *> writing;
 static bool write_planned;
+static struct quiet write_pause;	/**< when the next part is written */
+static struct quiet settle_pause;	/**< when the next script is taken */
 
 /** Compute a sum over bytes that tells two texts apart. */
 static uint64_t sum_of(const void *data, size_t size, uint64_t sum)
@@ -172,6 +175,8 @@ static void write_timer(void *pw)
 {
 	uint64_t start, end;
 
+	if (!quiet_now(&write_pause, write_timer))
+		return;
 	write_planned = false;
 	if (writing.empty())
 		return;
@@ -186,8 +191,8 @@ static void write_timer(void *pw)
 	nsu_getmonotonic_ms(&end);
 	if (!writing.empty()) {
 		write_planned = true;
-		host_schedule(std::max(PART_TIME, (int)(end - start) *
-				PART_REST), write_timer, nullptr);
+		quiet_plan(&write_pause, std::max(PART_TIME,
+				(int)(end - start) * PART_REST), write_timer);
 	}
 }
 
@@ -211,7 +216,7 @@ static void encode(collected *c)
 		w->data.append((const char *)data.begin(), h.size);
 		writing.push_back(w);
 		if (!write_planned)
-			host_schedule(PART_TIME, write_timer, nullptr);
+			quiet_plan(&write_pause, PART_TIME, write_timer);
 		write_planned = true;
 	}
 	delete c;
@@ -220,13 +225,13 @@ static void encode(collected *c)
 /** Take the scripts of pages that ran for a while. */
 static void settle_timer(void *pw)
 {
-	if (collecting.empty())
+	if (collecting.empty() || !quiet_now(&settle_pause, settle_timer))
 		return;
 	collected *c = collecting.front();
 	collecting.pop_front();
 	encode(c);
 	if (!collecting.empty())
-		host_schedule(1000, settle_timer, nullptr);
+		quiet_plan(&settle_pause, 1000, settle_timer);
 }
 
 /** Load the compiled form of a script, or return false. */
@@ -259,53 +264,73 @@ static bool load(JSContext *cx, const std::string &file,
 }
 
 /* exported function documented in script_cache.h */
+RefPtr<JS::Stencil> script_cache_stencil(JSContext *cx,
+		const JS::ReadOnlyCompileOptions &options, const char *text,
+		size_t length, const char *name, script_cache_entry *entry)
+{
+	JS::SourceText<mozilla::Utf8Unit> source;
+	RefPtr<JS::Stencil> stencil;
+	cache_header h = {};
+	char part[64];
+
+	*entry = {};
+	if (!folder.empty() && length >= LEAST_SIZE) {
+		uint64_t sum = sum_of(name, strlen(name),
+				sum_of(text, length, length));
+		snprintf(part, sizeof(part), "/%08x%08x.jsc",
+				(unsigned int)(sum >> 32), (unsigned int)sum);
+		entry->file = folder + part;
+		if (load(cx, entry->file, options, &h, stencil)) {
+			entry->rounds = h.rounds;
+			entry->size = h.size;
+			return stencil;
+		}
+	}
+	if (!source.init(cx, text, length, JS::SourceOwnership::Borrowed))
+		return nullptr;
+	return JS::CompileGlobalScriptToStencil(cx, options, source);
+}
+
+/* exported function documented in script_cache.h */
+void script_cache_learn(JSContext *cx, JS::HandleScript script,
+		JS::Stencil *stencil, const script_cache_entry &entry)
+{
+	bool started = false;
+
+	if (entry.file.empty() || entry.rounds >= MOST_ROUNDS)
+		return;
+	if (!JS::StartCollectingDelazifications(cx, script, stencil, started)) {
+		JS_ClearPendingException(cx);
+		return;
+	}
+	if (started)
+		return;
+	if (collecting.empty())
+		quiet_plan(&settle_pause, SETTLE_TIME, settle_timer);
+	collecting.push_back(new collected {
+			JS::PersistentRootedScript(cx, script), entry.file,
+			entry.rounds, entry.size });
+}
+
+/* exported function documented in script_cache.h */
 JSScript *script_cache_compile(JSContext *cx, const char *text, size_t length,
 		const char *name)
 {
 	JS::CompileOptions options(cx);
-	JS::SourceText<mozilla::Utf8Unit> source;
-	RefPtr<JS::Stencil> stencil;
-	cache_header h = {};
-	std::string file;
-	char part[64];
-	bool started = false;
+	script_cache_entry entry;
 
 	options.setFileAndLine(name, 1);
 	options.setIsRunOnce(true);
 	options.setNoScriptRval(true);
-	if (folder.empty() || length < LEAST_SIZE) {
-		if (!source.init(cx, text, length, JS::SourceOwnership::Borrowed))
-			return nullptr;
-		return JS::Compile(cx, options, source);
-	}
-	uint64_t sum = sum_of(name, strlen(name), sum_of(text, length, length));
-	snprintf(part, sizeof(part), "/%08x%08x.jsc", (unsigned int)(sum >> 32),
-			(unsigned int)sum);
-	file = folder + part;
-	if (!load(cx, file, options, &h, stencil)) {
-		h = {};
-		if (!source.init(cx, text, length, JS::SourceOwnership::Borrowed))
-			return nullptr;
-		stencil = JS::CompileGlobalScriptToStencil(cx, options, source);
-		if (stencil == nullptr)
-			return nullptr;
-	}
+	RefPtr<JS::Stencil> stencil = script_cache_stencil(cx, options, text,
+			length, name, &entry);
+	if (stencil == nullptr)
+		return nullptr;
 	JS::InstantiateOptions instantiate(options);
 	JS::RootedScript script(cx, JS::InstantiateGlobalStencil(cx,
 			instantiate, stencil));
-	if (script == nullptr || h.rounds >= MOST_ROUNDS)
-		return script;
-	if (!JS::StartCollectingDelazifications(cx, script, stencil, started)) {
-		JS_ClearPendingException(cx);
-		return script;
-	}
-	if (started)
-		return script;
-	if (collecting.empty())
-		host_schedule(SETTLE_TIME, settle_timer, nullptr);
-	collecting.push_back(new collected {
-			JS::PersistentRootedScript(cx, script), file, h.rounds,
-			h.size });
+	if (script != nullptr)
+		script_cache_learn(cx, script, stencil, entry);
 	return script;
 }
 

@@ -33,6 +33,7 @@
 #include "netsurf/browser_window.h"
 #include "content/hlcache.h"
 #include "content/content_protected.h"
+#include "content/quiet.h"
 #include "content/textsearch.h"
 #include "css/utils.h"
 #include "css/hints.h"
@@ -60,6 +61,16 @@
 
 /** Most builds for the sizes of containers in containers */
 #define MAX_CONTAINER_ROUNDS 8
+/** Longest wait between two updates, in milliseconds */
+#define SHORT_REST 1000
+/** Busy scripts get this many times the time of an update before the next */
+#define REST 3
+/** Updates that are faster than this do not wait for busy scripts */
+#define SLOW_UPDATE 30
+/** Shortest wait between two updates while scripts are busy */
+#define BUSY_REST 700
+/** Longest wait between two updates while scripts are busy */
+#define LONG_REST 3000
 
 /** Scroll position of an element, kept over an update. */
 struct kept_scroll {
@@ -263,17 +274,37 @@ static void add_iframe(struct scan *scan, dom_node *node)
 	scan->last = &f->next;
 }
 
-/** Look at the elements below a node in document order. */
-static void scan_children(struct scan *scan, dom_node *parent)
+/** Tell if html_scan_document() does something for a kind of element. */
+static bool is_scanned(dom_html_element_type tag)
+{
+	return tag == DOM_HTML_ELEMENT_TYPE_IFRAME ||
+			tag == DOM_HTML_ELEMENT_TYPE_STYLE ||
+			tag == DOM_HTML_ELEMENT_TYPE_LINK ||
+			tag == DOM_HTML_ELEMENT_TYPE_MAP ||
+			tag == DOM_HTML_ELEMENT_TYPE_IMG ||
+			tag == DOM_HTML_ELEMENT_TYPE_FORM;
+}
+
+/**
+ * Look at the elements below a node in document order.
+ *
+ * A part of the document without such elements is not looked at again until
+ * it changes.
+ *
+ * \return true if there is nothing to look at below the node
+ */
+static bool scan_children(struct scan *scan, dom_node *parent)
 {
 	html_content *c = scan->content;
 	dom_html_element_type tag;
 	dom_node *node, *shadow;
 	unsigned int i;
+	bool plain = true, node_plain;
 
 	for (node = dom_script_first(parent); node != NULL;
 			node = dom_script_next(node)) {
-		if (dom_script_type(node) != DOM_ELEMENT_NODE)
+		if (dom_script_type(node) != DOM_ELEMENT_NODE ||
+				dom_script_is_plain(node))
 			continue;
 		if (dom_html_element_get_tag_type(node, &tag) != DOM_NO_ERR)
 			tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
@@ -303,8 +334,14 @@ static void scan_children(struct scan *scan, dom_node *parent)
 		shadow = dom_script_shadow(node);
 		if (shadow != NULL)
 			scan_children(scan, shadow);
-		scan_children(scan, node);
+		node_plain = scan_children(scan, node) && shadow == NULL &&
+				is_scanned(tag) == false;
+		if (node_plain)
+			dom_script_set_plain(node);
+		else
+			plain = false;
 	}
+	return plain;
 }
 
 /** Look at the elements of a document, or at its style sheets only. */
@@ -658,12 +695,31 @@ static void plan(html_content *c)
 
 	if (c->rebuild_planned || c->select_ctx == NULL || c->aborted)
 		return;
-	if (c->rebuild_ms > delay)
-		delay = min(c->rebuild_ms, 1000);
+	if (c->rebuild_ms >= SLOW_UPDATE && quiet_busy())
+		delay = max(BUSY_REST, min(c->rebuild_ms * REST, LONG_REST));
+	else
+		delay = max(delay, min(c->rebuild_ms, SHORT_REST));
 	if (c->visible_select_menu != NULL)
 		delay = 100;
 	c->rebuild_planned = true;
+	c->rebuild_rests = delay >= BUSY_REST;
 	guit->misc->schedule(delay, rebuild_timer, c);
+}
+
+/* exported function documented in html/rebuild.h */
+bool html_update_waits(const html_content *c)
+{
+	return c->rebuild_planned && c->rebuild_rests && quiet_busy();
+}
+
+/* exported function documented in html/rebuild.h */
+void html_hurry(html_content *c)
+{
+	quiet_user();
+	if (c->rebuild_planned && c->rebuild_rests) {
+		c->rebuild_planned = false;
+		plan(c);
+	}
 }
 
 /** How often boxes have moved, in all pages. */

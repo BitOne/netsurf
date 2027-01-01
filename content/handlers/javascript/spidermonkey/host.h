@@ -179,8 +179,14 @@ void host_flush(struct host_node *n);
  * scroll offsets, the part of the place that comes from a transform, and the margins.
  */
 bool host_rect(struct host_node *n, int out[24]);
-/** Get a number that stays the same while nothing on a page moves. */
-unsigned int host_moves(struct html_content *c);
+/**
+ * Get a number that stays the same while nothing on a page moves. It is -1 if
+ * an update is planned and the last one was seen already.
+ */
+double host_moves(struct html_content *c);
+/** Keep the boxes as they are while observers look at them, or stop that.
+ * Returns true if the boxes are not up to date. */
+bool host_observe(struct html_content *c, bool on);
 /** Tell if a node is in a document, also below a shadow root. */
 bool host_is_connected(struct host_node *n);
 /** Tell if an element is, or could become, a custom element. With a name only

@@ -910,7 +910,7 @@ void host_flush(struct host_node *n)
 	struct browser_window *bw;
 	struct box *box;
 
-	if (c == NULL)
+	if (c == NULL || c->observed)
 		return;
 	bw = window_of(c);
 	if (bw != NULL && bw->parent != NULL && bw->node != NULL) {
@@ -1057,19 +1057,33 @@ bool host_rect(struct host_node *n, int out[24])
 	return rect_of(n, out);
 }
 
-unsigned int host_moves(html_content *c)
+double host_moves(html_content *c)
 {
 	int x, y;
 
 	if (c == NULL)
 		return 0;
-	host_flush(H(c->document));
+	if (html_update_waits(c)) {
+		if (c->observed_build == c->build)
+			return -1;
+	} else {
+		host_flush(H(c->document));
+	}
+	c->observed_build = c->build;
 	page_scroll(c, c->bw, &x, &y);
 	if (x != c->seen_x || y != c->seen_y)
 		html_moved();
 	c->seen_x = x;
 	c->seen_y = y;
 	return html_move_count();
+}
+
+bool host_observe(html_content *c, bool on)
+{
+	if (c == NULL)
+		return false;
+	c->observed = on;
+	return c->dirty || c->relayout;
 }
 
 bool host_is_connected(struct host_node *n)
@@ -1108,15 +1122,12 @@ bool host_may_be_custom(struct host_node *n, const char *name, size_t length)
 	return has;
 }
 
-/** Get what host_bounds() gives, from the last layout. */
-static bool bounds_of(struct host_node *n, double out[4])
+/** Get what host_bounds() gives, from the numbers of rect_of(). */
+static void bounds_in(struct host_node *n, const int r[24], double out[4])
 {
-	int r[24], i, x, y;
-	struct box *box;
+	struct box *box = box_for_node(N(n));
+	int i, x, y;
 
-	if (rect_of(n, r) == false)
-		return false;
-	box = box_for_node(N(n));
 	for (i = 0; i < 4; i++)
 		out[i] = r[i] + (i > 1 ? r[i - 2] : 0);
 	if ((box->flags & TRANSFORMED) != 0 || html_matrix_above(box) != NULL) {
@@ -1131,6 +1142,16 @@ static bool bounds_of(struct host_node *n, double out[4])
 	}
 	out[2] -= out[0];
 	out[3] -= out[1];
+}
+
+/** Get what host_bounds() gives, from the last layout. */
+static bool bounds_of(struct host_node *n, double out[4])
+{
+	int r[24];
+
+	if (rect_of(n, r) == false)
+		return false;
+	bounds_in(n, r, out);
 	return true;
 }
 
@@ -1278,8 +1299,9 @@ static bool inner_bounds(struct host_node *n, double out[4])
 {
 	int r[24];
 
-	if (bounds_of(n, out) == false || rect_of(n, r) == false)
+	if (rect_of(n, r) == false)
 		return false;
+	bounds_in(n, r, out);
 	out[0] += r[4 + LEFT];
 	out[1] += r[4 + TOP];
 	out[2] += out[0] - r[4 + LEFT] - r[4 + RIGHT] - r[22];
