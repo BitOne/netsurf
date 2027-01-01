@@ -46,6 +46,7 @@
 #include "html/filter_cache.h"
 #include "html/picture.h"
 #include "html/redraw_group.h"
+#include "html/pixel_rows.h"
 #include "html/redraw_layers.h"
 #include "html/transform.h"
 
@@ -566,14 +567,13 @@ struct bitmap *html_group_keep(const struct redraw_context *ctx,
 {
 	struct bitmap *b = html_paint_keep(ctx, area);
 	uint32_t *row;
-	int x, y, stride;
+	int y, stride;
 
 	if (b == NULL)
 		return NULL;
 	row = pixels(b, &stride);
 	for (y = area->y0; y < area->y1; y++, row += stride)
-		for (x = 0; x < area->x1 - area->x0; x++)
-			row[x] |= 0xff000000;
+		pixel_row_opaque(row, area->x1 - area->x0);
 	return b;
 }
 
@@ -1314,6 +1314,34 @@ static bool paint_plain(const struct html_group *g, html_group_painter paint,
 	return html_paint_restore(p->ctx, below, &r, false);
 }
 
+/** Paint a group that has nothing but an opacity. */
+static bool paint_light(const struct html_group *g, html_group_painter paint,
+		void *pw)
+{
+	const struct html_paint *p = g->place;
+	const struct rect *area = &g->area;
+	struct bitmap *before, *after;
+	uint32_t *row, *from;
+	int y, stride, size;
+	int part = max(0.f, min(g->opacity * 32768 + .5f, 32767.f));
+	bool ok;
+
+	before = html_group_keep(p->ctx, area);
+	if (before == NULL)
+		return paint(pw, area);
+	ok = paint(pw, area);
+	after = html_paint_keep(p->ctx, area);
+	if (after != NULL) {
+		row = pixels(before, &stride);
+		from = pixels(after, &size);
+		for (y = area->y0; y < area->y1; y++, row += stride, from +=
+				size)
+			pixel_row_mix(row, from, area->x1 - area->x0, part);
+		guit->bitmap->destroy(after);
+	}
+	return html_paint_restore(p->ctx, before, area, false) && ok;
+}
+
 /* exported function documented in html/redraw_group.h */
 bool html_group_paint(const struct html_group *g, html_group_painter paint,
 		void *pw)
@@ -1342,6 +1370,10 @@ bool html_group_paint(const struct html_group *g, html_group_painter paint,
 			NULL && css_computed_mask_image(style) == NULL &&
 			is_plain(p))
 		return paint_plain(g, paint, pw);
+	if (filter == NULL && mode == NULL && g->below == NULL && g->others &&
+			css_computed_clip_path(style) == NULL &&
+			css_computed_mask_image(style) == NULL)
+		return paint_light(g, paint, pw);
 	before = html_group_keep(p->ctx, area);
 	if (before == NULL)
 		return paint(pw, area);

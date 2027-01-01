@@ -264,6 +264,20 @@ static float read_length(const struct html_paint *p, const char **s,
 		*s = end + (*end == ' ');
 		return v;
 	}
+	if (p->c->unit_len_ctx.device_dpi == INTTOFIX(96) &&
+			(*s)[0] >= '0' && (*s)[0] <= '9' && ((*s)[1] == ' ' ||
+			(*s)[1] == '\0' || ((*s)[1] == 'p' && (*s)[2] == 'x' &&
+			((*s)[3] == ' ' || (*s)[3] == '\0' ||
+			(*s)[3] == ',')))) {
+		v = (*s)[0] - '0';
+		*s += 1;
+		if (**s == 'p') {
+			v *= p->scale;
+			*s += 2;
+		}
+		*s += **s == ' ';
+		return v;
+	}
 	v = strtof(*s, &end);
 	n = strspn(end, "abcdefghijklmnopqrstuvwxyz");
 
@@ -1669,11 +1683,29 @@ static void corners_save(const struct html_paint *p, struct html_corners *c,
 	}
 }
 
+/** Set how much of a row of pixels is outside of a round corner. The row is
+ * outside at the edge of the box and inside from some place on. */
+static void corner_row(const struct html_corners *c, int i,
+		const struct rect *r, int y, uint32_t *row)
+{
+	int width = r->x1 - r->x0, n, x;
+	bool left = i == 0 || i == 3;
+	float cover = 0;
+
+	for (n = 0; n < width; n++) {
+		x = left ? n : width - 1 - n;
+		if (cover < 1)
+			cover = corners_cover(c, i, r->x0 + x, y);
+		row[x] = (row[x] & 0xffffff) | (uint32_t) ((1 - cover) * 255 +
+				.5f) << 24;
+	}
+}
+
 /** Put back what was outside of round corners. */
 static bool corners_restore(const struct html_paint *p, struct html_corners *c)
 {
 	bool ok = true;
-	int i, x, y;
+	int i, y;
 
 	for (i = 0; i < 4; i++) {
 		const struct rect *r = &c->area[i];
@@ -1686,11 +1718,7 @@ static bool corners_restore(const struct html_paint *p, struct html_corners *c)
 				c->saved[i]);
 		stride = guit->bitmap->get_rowstride(c->saved[i]) / 4;
 		for (y = r->y0; y < r->y1; y++, row += stride)
-			for (x = r->x0; x < r->x1; x++)
-				row[x - r->x0] = (row[x - r->x0] & 0xffffff) |
-						(uint32_t) ((1 - corners_cover(
-						c, i, x, y)) * 255 + .5f) <<
-						24;
+			corner_row(c, i, r, y, row);
 		ok = draw_bitmap(p, c->saved[i], r, r->x0, r->y0,
 				r->x1 - r->x0, r->y1 - r->y0, BITMAPF_NONE) &&
 				ok;
