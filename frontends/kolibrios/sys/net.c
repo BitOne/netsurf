@@ -200,6 +200,21 @@ static void connect_worker(void *arg) {
     }
 }
 
+/* Opens a datagram socket. This never waits: the browser looks up names with
+   these sockets on the thread that also handles the keyboard and the mouse. */
+static int connect_datagram(struct inet *s) {
+    u32 error = 0;
+    if (!net_setting(2)) return -ENETUNREACH;
+    if (s->socket != -1) kos(75, 1, s->socket, 0, 0, 0);
+    s->state = FAILED;
+    s->socket = kos_ebx(75, &error, 2, 2, 0, 0);
+    if (s->socket == -1 || connect_socket(s->socket, 2, s->peer, &error) == -1) return -translate(error);
+    s->state = CONNECTED;
+    s->error = 0;
+    set_local(s);
+    return 0;
+}
+
 int net_connect(struct file *f, const u8 *address, u32 length) {
     struct inet *s = f->inet;
     if (address[0] == 0) { s->state = IDLE; return 0; }
@@ -209,10 +224,11 @@ int net_connect(struct file *f, const u8 *address, u32 length) {
     if (s->state == CONNECTING) return -EALREADY;
     if (address[4] == 127) return -ECONNREFUSED;
     memcpy(s->peer, address, 16);
+    if (s->type == 2) return connect_datagram(s);
     s->state = CONNECTING;
     if (idle_workers) notify(0);
     if (open_requests() > idle_workers && workers < MAX_WORKERS) { workers++; thread_spawn(connect_worker, 0, "connect"); }
-    if (f->flags & O_NONBLOCK && s->type == 1) return -EINPROGRESS;
+    if (f->flags & O_NONBLOCK) return -EINPROGRESS;
     while (s->state == CONNECTING) poll_sleep(NEVER);
     int error = s->error;
     s->error = 0;
