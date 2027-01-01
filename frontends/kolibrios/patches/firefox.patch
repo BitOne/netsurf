@@ -169,3 +169,79 @@
    if (p) {
      cx->markAtom(*p);
      return *p;
+--- a/js/src/jit/JitScript.cpp
++++ b/js/src/jit/JitScript.cpp
+@@ -822,6 +822,7 @@
+   return inliningRoot_.get();
+ }
+ 
++// The sites are in the order of their offsets. A large script has thousands.
+ gc::AllocSite* ICScript::getOrCreateAllocSite(JSScript* outerScript,
+                                               uint32_t pcOffset) {
+   // The script must be the outer script.
+@@ -832,8 +833,14 @@
+   MOZ_ASSERT_IF(pcOffset != gc::AllocSite::EnvSitePCOffset,
+                 pcOffset < bytecodeSize());
+ 
+-  for (gc::AllocSite* site : allocSites_) {
+-    if (site->pcOffset() == pcOffset) {
++  size_t at = allocSites_.length();
++  if (at != 0 && allocSites_[at - 1]->pcOffset() >= pcOffset) {
++    auto compare = [pcOffset](const gc::AllocSite* site) {
++      uint32_t offset = site->pcOffset();
++      return pcOffset == offset ? 0 : pcOffset < offset ? -1 : 1;
++    };
++    if (mozilla::BinarySearchIf(allocSites_, 0, at, compare, &at)) {
++      gc::AllocSite* site = allocSites_[at];
+       MOZ_ASSERT(site->isNormal());
+       MOZ_ASSERT(site->script() == outerScript);
+       MOZ_ASSERT(site->traceKind() == JS::TraceKind::Object);
+@@ -858,7 +865,7 @@
+     return nullptr;
+   }
+ 
+-  allocSites_.infallibleAppend(site);
++  MOZ_ALWAYS_TRUE(allocSites_.insert(allocSites_.begin() + at, site));
+ 
+   nursery.noteAllocSiteCreated();
+ 
+--- a/js/src/jit/Ion.cpp
++++ b/js/src/jit/Ion.cpp
+@@ -1927,10 +1927,12 @@
+   bool canCompileOffThread = OffThreadCompilationAvailable(cx);
+   size_t maxScriptSize = canCompileOffThread
+                              ? JitOptions.ionMaxScriptSize
+-                             : JitOptions.ionMaxScriptSizeMainThread;
++                             : JitOptions.ionMaxScriptSizeMainThread *
++                                   JitOptions.ionHotScriptFactorMainThread;
+   size_t maxLocalsAndArgs = canCompileOffThread
+                                 ? JitOptions.ionMaxLocalsAndArgs
+-                                : JitOptions.ionMaxLocalsAndArgsMainThread;
++                                : JitOptions.ionMaxLocalsAndArgsMainThread *
++                                      JitOptions.ionHotScriptFactorMainThread;
+ 
+   if (script->length() > maxScriptSize || numLocalsAndArgs > maxLocalsAndArgs) {
+     JitSpew(JitSpew_IonAbort,
+--- a/js/src/jit/JitOptions.cpp
++++ b/js/src/jit/JitOptions.cpp
+@@ -297,6 +297,10 @@
+   SET_DEFAULT(ionMaxLocalsAndArgs, 10 * 1000);
+   SET_DEFAULT(ionMaxLocalsAndArgsMainThread, 256);
+ 
++  // How many times larger than the limits for the main thread a script can be.
++  // The warm-up threshold grows with the size, so only hot scripts get there.
++  SET_DEFAULT(ionHotScriptFactorMainThread, 10);
++
+ #if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+     defined(JS_CODEGEN_RISCV64)
+   SET_DEFAULT(spectreIndexMasking, false);
+--- a/js/src/jit/JitOptions.h
++++ b/js/src/jit/JitOptions.h
+@@ -124,6 +124,7 @@
+   uint32_t ionMaxScriptSizeMainThread;
+   uint32_t ionMaxLocalsAndArgs;
+   uint32_t ionMaxLocalsAndArgsMainThread;
++  uint32_t ionHotScriptFactorMainThread;
+   uint32_t wasmBatchBaselineThreshold;
+   uint32_t wasmBatchIonThreshold;
+ #ifdef ENABLE_JS_AOT_ICS
