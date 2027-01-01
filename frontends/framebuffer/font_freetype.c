@@ -20,6 +20,7 @@
 #include <sys/param.h>
 #include <assert.h>
 #include <math.h>
+#include <unistd.h>
 
 #include <ft2build.h>
 #include FT_CACHE_H
@@ -174,14 +175,13 @@ ft_face_requester(FTC_FaceID face_id,
 }
 
 /**
- * create new framebuffer face and cause it to be loaded to check its ok
+ * create new framebuffer face if its file is there, it is loaded when a text
+ * needs it
  */
 static fb_faceid_t *
 fb_new_face(const char *option, const char *resname, const char *fontname)
 {
         fb_faceid_t *newf;
-        FT_Error error;
-        FT_Face aface;
 	char buf[PATH_MAX];
 
         newf = calloc(1, sizeof(fb_faceid_t));
@@ -196,10 +196,8 @@ fb_new_face(const char *option, const char *resname, const char *fontname)
                 newf->fontfile = strdup(buf);
         }
 
-        error = FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)newf, &aface);
-        if (error) {
-                NSLOG(netsurf, INFO, "Could not find font face %s (code %d)",
-                      fontname, error);
+        if (access(newf->fontfile, R_OK) != 0) {
+                NSLOG(netsurf, INFO, "Could not find font face %s", fontname);
                 free(newf->fontfile);
                 free(newf);
                 newf = NULL;
@@ -216,6 +214,7 @@ bool fb_font_init(void)
         FT_ULong max_cache_size;
         FT_UInt max_faces = 48;
 	fb_faceid_t *fb_face;
+	FT_Face face;
 
         /* freetype library initialise */
         error = FT_Init_FreeType( &library ); 
@@ -260,7 +259,8 @@ bool fb_font_init(void)
 	fb_face = fb_new_face(nsoption_charp(fb_face_sans_serif),
 			      "sans_serif.ttf",
 			      NETSURF_FB_FONT_SANS_SERIF);
-	if (fb_face == NULL) {
+	if (fb_face == NULL || FTC_Manager_LookupFace(ft_cmanager,
+			(FTC_FaceID) fb_face, &face) != 0) {
 		/* The sans serif font is the default and must be found. */
                 NSLOG(netsurf, INFO, "Could not find the default font");
                 FTC_Manager_Done(ft_cmanager);
