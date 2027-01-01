@@ -117,6 +117,35 @@ bool css_value_function(const char **text, const char *name)
 	return true;
 }
 
+/**
+ * Read a decimal number, faster than strtod() for the usual short ones.
+ *
+ * \param s    text
+ * \param end  updated to the first character after the number
+ */
+static double read_decimal(const char *s, char **end)
+{
+	static const double share[] = { 1, 10, 100, 1000, 10000, 100000 };
+	const char *p = s;
+	bool minus = *p == '-';
+	int32_t value = 0, digits = 0, places = 0;
+
+	if (*p == '-' || *p == '+')
+		p++;
+	for (; *p >= '0' && *p <= '9' && digits < 9; p++, digits++)
+		value = value * 10 + *p - '0';
+	if (*p == '.')
+		for (p++; *p >= '0' && *p <= '9' && digits < 9 && places < 5;
+				p++, digits++, places++)
+			value = value * 10 + *p - '0';
+	if (digits == 0 || (*p >= '0' && *p <= '9') || *p == '.' ||
+			*p == 'e' || *p == 'E' || *p == 'x' || *p == 'X' ||
+			p[-1] == '.')
+		return strtod(s, end);
+	*end = (char *) p;
+	return (minus ? -value : value) / share[places];
+}
+
 /** Read a number with its unit. */
 static bool read_number(const char **text, const struct source *from,
 		struct css_amount *out)
@@ -128,11 +157,20 @@ static bool read_number(const char **text, const struct source *from,
 
 	if ((*p < '0' || *p > '9') && *p != '-' && *p != '.' && *p != '+')
 		return false;
-	value = strtod(p, &end);
+	value = read_decimal(p, &end);
 	if (end == p)
 		return false;
 	p = end;
 	out->percent = false;
+	if (value <= 1e6 && (*p == ' ' || *p == '\0' || (p[0] == 'p' &&
+			p[1] == 'x' && is_name(p[2]) == false))) {
+		out->kind = *p == 'p' ? CSS_AMOUNT_LENGTH : CSS_AMOUNT_NUMBER;
+		out->value = value;
+		p += *p == 'p' ? 2 : 0;
+		skip(&p);
+		*text = p;
+		return true;
+	}
 	if (*p == '%') {
 		p++;
 		out->kind = CSS_AMOUNT_LENGTH;
@@ -189,6 +227,8 @@ static bool read_value(const char **text, const struct source *from,
 	bool is_min, is_max, is_clamp;
 	int count = 1;
 
+	if ((**text >= '0' && **text <= '9') || **text == '-' || **text == '.')
+		return read_number(text, from, out);
 	if (css_value_take(text, '('))
 		return read_sum(text, from, out) && css_value_take(text, ')');
 	if (css_value_function(text, "sign")) {
