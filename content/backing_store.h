@@ -32,6 +32,9 @@ enum backing_store_flags {
 	BACKING_STORE_NONE = 0,
 	/** data is metadata */
 	BACKING_STORE_META = 1,
+	/** object was asked for as a phone, it is kept apart from the other
+	 * object with the same url */
+	BACKING_STORE_PHONE = 2,
 };
 
 /**
@@ -125,5 +128,8 @@ struct gui_llcache_table {
 
 extern struct gui_llcache_table* null_llcache_table;
 extern struct gui_llcache_table* filesystem_llcache_table;
+
+/** Store with one file for each object, see file_backing_store.c */
+extern struct gui_llcache_table* file_llcache_table;
 
 #endif

@@ -1734,6 +1734,11 @@ store(nsurl *url,
 		return NSERROR_INIT_FAILED;
 	}
 
+	/* there is one entry for an url */
+	if ((bsflags & BACKING_STORE_PHONE) != 0) {
+		return NSERROR_SAVE_FAILED;
+	}
+
 	/* calculate the entry element index */
 	if ((bsflags & BACKING_STORE_META) != 0) {
 		elem_idx = ENTRY_ELEM_META;
@@ -1904,6 +1909,11 @@ fetch(nsurl *url,
 	/* check backing store is initialised */
 	if (storestate == NULL) {
 		return NSERROR_INIT_FAILED;
+	}
+
+	/* there is one entry for an url */
+	if ((bsflags & BACKING_STORE_PHONE) != 0) {
+		return NSERROR_NOT_FOUND;
 	}
 
 	/* fetch store entry */

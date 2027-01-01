@@ -44,6 +44,7 @@
 #include "netsurf/misc.h"
 #include "netsurf/netsurf.h"
 #include "netsurf/cookie_db.h"
+#include "content/backing_store.h"
 #include "content/fetch.h"
 #include "content/adblock.h"
 
@@ -2633,6 +2634,7 @@ main(int argc, char** argv)
 		.utf8 = framebuffer_utf8_table,
 		.bitmap = framebuffer_bitmap_table,
 		.layout = framebuffer_layout_table,
+		.llcache = file_llcache_table,
 	};
 
         ret = netsurf_register(&framebuffer_table);

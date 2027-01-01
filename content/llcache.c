@@ -1072,6 +1072,13 @@ static nserror llcache_object_fetch(llcache_object *object, uint32_t flags,
 	return llcache_object_refetch(object);
 }
 
+/** Add to the flags of a store operation what kind of object it is. */
+static enum backing_store_flags
+llcache_store_flags(const llcache_object *object, int flags)
+{
+	return object->mobile ? flags | BACKING_STORE_PHONE : flags;
+}
+
 /**
  * Destroy a low-level cache object
  *
@@ -1093,7 +1100,8 @@ static nserror llcache_object_destroy(llcache_object *object)
 
 	if (object->source_data != NULL) {
 		if (object->store_state == LLCACHE_STATE_DISC) {
-			guit->llcache->release(object->url, BACKING_STORE_NONE);
+			guit->llcache->release(object->url,
+					llcache_store_flags(object, BACKING_STORE_NONE));
 		} else {
 			free(object->source_data);
 		}
@@ -1327,9 +1335,15 @@ static nserror llcache_retrieve_persisted_data(llcache_object *object)
 
 	/* Source data for the object may be in the persistent store */
 	return guit->llcache->fetch(object->url,
-				    BACKING_STORE_NONE,
+				    llcache_store_flags(object, BACKING_STORE_NONE),
 				    &object->source_data,
 				    &object->source_len);
+}
+
+/** Whether a header may be kept in the backing store. Cookies may not. */
+static bool llcache_header_is_persistable(const llcache_header *header)
+{
+	return strcasecmp(header->name, "Set-Cookie") != 0;
 }
 
 /**
@@ -1357,6 +1371,7 @@ llcache_serialise_metadata(llcache_object *object,
 	unsigned int hloop;
 	int use;
 	size_t cert_chain_depth;
+	size_t num_headers = 0;
 
 	if (object->chain != NULL) {
 		cert_chain_depth = object->chain->depth;
@@ -1375,6 +1390,10 @@ llcache_serialise_metadata(llcache_object *object,
 	allocsize += 10 + 1; /* space for number of header entries */
 
 	for (hloop = 0 ; hloop < object->num_headers ; hloop++) {
+		if (!llcache_header_is_persistable(&object->headers[hloop])) {
+			continue;
+		}
+		num_headers++;
 		allocsize += strlen(object->headers[hloop].name) + 1;
 		allocsize += strlen(object->headers[hloop].value) + 1;
 	}
@@ -1445,7 +1464,7 @@ llcache_serialise_metadata(llcache_object *object,
 	datasize -= use;
 
 	/* number of headers */
-	use = snprintf(op, datasize, "%" PRIsizet, object->num_headers);
+	use = snprintf(op, datasize, "%" PRIsizet, num_headers);
 	if (use < 0) {
 		goto operror;
 	}
@@ -1457,6 +1476,9 @@ llcache_serialise_metadata(llcache_object *object,
 
 	/* headers */
 	for (hloop = 0 ; hloop < object->num_headers ; hloop++) {
+		if (!llcache_header_is_persistable(&object->headers[hloop])) {
+			continue;
+		}
 		use = snprintf(op, datasize,
 			       "%s:%s",
 			       object->headers[hloop].name,
@@ -1580,7 +1602,7 @@ llcache_process_metadata(llcache_object *object)
 
 	/* attempt to retrieve object metadata from the backing store */
 	res = guit->llcache->fetch(object->url,
-				   BACKING_STORE_META,
+				   llcache_store_flags(object, BACKING_STORE_META),
 				   &metadata,
 				   &metadatalen);
 	if (res != NSERROR_OK) {
@@ -1625,7 +1647,8 @@ llcache_process_metadata(llcache_object *object)
 
 		nsurl_unref(metadataurl);
 
-		guit->llcache->release(object->url, BACKING_STORE_META);
+		guit->llcache->release(object->url,
+				llcache_store_flags(object, BACKING_STORE_META));
 
 		return NSERROR_BAD_URL;
 	}
@@ -1770,7 +1793,8 @@ llcache_process_metadata(llcache_object *object)
 	}
 
 skip_ssl_certificates:
-	guit->llcache->release(object->url, BACKING_STORE_META);
+	guit->llcache->release(object->url,
+			llcache_store_flags(object, BACKING_STORE_META));
 
 	/* update object on successful parse of metadata  */
 	object->source_len = source_length;
@@ -1783,6 +1807,7 @@ skip_ssl_certificates:
 	object->cache.fin_time = completion_time;
 
 	object->chain = chain;
+	object->http_code = 200;
 
 	/* object stored in backing store */
 	object->store_state = LLCACHE_STATE_DISC;
@@ -1793,7 +1818,8 @@ format_error:
 	NSLOG(llcache, INFO,
 	      "metadata error on line %d error code %d\n",
 	      line, res);
-	guit->llcache->release(object->url, BACKING_STORE_META);
+	guit->llcache->release(object->url,
+			llcache_store_flags(object, BACKING_STORE_META));
 
 	cert_chain_free(chain);
 
@@ -2867,6 +2893,7 @@ build_candidate_list(struct llcache_object ***lst_out, int *lst_len_out)
 		 */
 		if ((object->candidate_count == 0) &&
 		    (object->fetch.fetch == NULL) &&
+		    (object->http_code == 200) &&
 		    (object->store_state == LLCACHE_STATE_RAM) &&
 		    (remaining_lifetime > llcache->minimum_lifetime)) {
 			lst[lst_len] = object;
@@ -2914,7 +2941,7 @@ write_backing_store(struct llcache_object *object,
 
 	/* put object data in backing store */
 	ret = guit->llcache->store(object->url,
-				   BACKING_STORE_NONE,
+				   llcache_store_flags(object, BACKING_STORE_NONE),
 				   object->source_data,
 				   object->source_len);
 	if (ret != NSERROR_OK) {
@@ -2932,10 +2959,11 @@ write_backing_store(struct llcache_object *object,
 	}
 
 	ret = guit->llcache->store(object->url,
-				   BACKING_STORE_META,
+				   llcache_store_flags(object, BACKING_STORE_META),
 				   metadata,
 				   metadatasize);
-	guit->llcache->release(object->url, BACKING_STORE_META);
+	guit->llcache->release(object->url,
+			llcache_store_flags(object, BACKING_STORE_META));
 	if (ret != NSERROR_OK) {
 		/* There has been an error putting the metadata in the
 		 * backing store. Ensure the data object is invalidated.
@@ -3902,7 +3930,8 @@ void llcache_clean(bool purge)
 		    (object->candidate_count == 0) &&
 		    (object->fetch.fetch == NULL) &&
 		    (object->store_state == LLCACHE_STATE_DISC)) {
-			guit->llcache->release(object->url, BACKING_STORE_NONE);
+			guit->llcache->release(object->url,
+					llcache_store_flags(object, BACKING_STORE_NONE));
 
 			object->source_data = NULL;
 

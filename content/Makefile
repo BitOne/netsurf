@@ -10,7 +10,8 @@ S_CONTENT :=			\
 	mimesniff.c		\
 	textsearch.c		\
 	urldb.c			\
-	no_backing_store.c
+	no_backing_store.c	\
+	file_backing_store.c
 
 # Make filesystem backing store available
 ifeq ($(NETSURF_FS_BACKING_STORE),YES)
