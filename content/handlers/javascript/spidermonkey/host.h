@@ -452,6 +452,17 @@ void host_set_url(struct browser_window *bw, struct html_content *c,
 /** Forget page changes that wait for a window that goes away. */
 void host_forget_window(struct browser_window *bw);
 struct jsthread *host_parent_thread(struct browser_window *bw);
+/** Get the thread of a frame by its place in the window, or NULL. */
+struct jsthread *host_child_thread(struct browser_window *bw, int place);
+/** Count the frames of a window. */
+int host_child_count(struct browser_window *bw);
+/**
+ * Write the origin of a page. A blank page or one written in an attribute has
+ * the origin of the page around it. The result is "null" for a page that has
+ * nothing in common with others.
+ */
+void host_origin(struct browser_window *bw, struct html_content *c,
+		char *out, size_t space);
 struct host_node *host_frame_element(struct browser_window *bw);
 struct jsthread *host_frame_thread(struct host_node *iframe,
 		struct host_node **doc);

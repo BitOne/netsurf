@@ -2195,18 +2195,108 @@ void host_set_url(struct browser_window *bw, html_content *c, const char *url)
 		browser_window_history_set_url(bw, next);
 }
 
+/** Get the page that holds the frame of a window, which may still load. */
+static html_content *page_around(struct browser_window *bw)
+{
+	struct hlcache_handle *h;
+
+	if (bw == NULL || bw->parent == NULL)
+		return NULL;
+	if (bw->node != NULL)
+		return host_content(H(bw->node));
+	h = bw->parent->current_content;
+	return h != NULL && content_get_type(h) == CONTENT_HTML ?
+			(html_content *)hlcache_handle_get_content(h) : NULL;
+}
+
 struct jsthread *host_parent_thread(struct browser_window *bw)
 {
-	html_content *c;
+	html_content *c = page_around(bw);
 
-	if (bw == NULL || bw->parent == NULL ||
-			bw->parent->current_content == NULL ||
-			content_get_type(bw->parent->current_content) !=
-			CONTENT_HTML)
+	return c != NULL ? c->jsthread : NULL;
+}
+
+int host_child_count(struct browser_window *bw)
+{
+	return bw != NULL ? bw->iframe_count : 0;
+}
+
+struct jsthread *host_child_thread(struct browser_window *bw, int place)
+{
+	struct hlcache_handle *h;
+
+	if (bw == NULL || place < 0 || place >= bw->iframe_count ||
+			bw->iframes[place] == NULL)
 		return NULL;
-	c = (html_content *)hlcache_handle_get_content(
-			bw->parent->current_content);
-	return c->jsthread;
+	h = bw->iframes[place]->current_content;
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return NULL;
+	return ((html_content *)hlcache_handle_get_content(h))->jsthread;
+}
+
+/** Whether the address of a page is one of a kind, such as "https". */
+static bool has_scheme(nsurl *url, const char *name)
+{
+	size_t length = strlen(name);
+
+	return strncasecmp(nsurl_access(url), name, length) == 0 &&
+			nsurl_access(url)[length] == ':';
+}
+
+void host_origin(struct browser_window *bw, html_content *c, char *out,
+		size_t space)
+{
+	html_content *around;
+	nsurl *url = NULL, *inner = NULL;
+	lwc_string *scheme, *host, *port;
+
+	snprintf(out, space, "null");
+	while (c != NULL) {
+		url = content_get_url(&c->base);
+		around = page_around(bw);
+		if (has_scheme(url, "about") == false && (around == NULL ||
+				bw->node == NULL ||
+				has_scheme(url, "data") == false ||
+				html_is_written_page(around, bw->node, url) ==
+				false))
+			break;
+		bw = bw != NULL ? bw->parent : NULL;
+		c = around;
+	}
+	if (c == NULL)
+		return;
+	if (fetch_resource_is_app(url)) {
+		snprintf(out, space, "app:");
+		return;
+	}
+	if (has_scheme(url, "file")) {
+		snprintf(out, space, "file://");
+		return;
+	}
+	if (has_scheme(url, "blob")) {
+		if (nsurl_create(nsurl_access(url) + 5, &inner) != NSERROR_OK)
+			return;
+		url = inner;
+	}
+	if (has_scheme(url, "http") || has_scheme(url, "https")) {
+		scheme = nsurl_get_component(url, NSURL_SCHEME);
+		host = nsurl_get_component(url, NSURL_HOST);
+		port = nsurl_get_component(url, NSURL_PORT);
+		if (scheme != NULL && host != NULL)
+			snprintf(out, space, "%s://%s%s%s",
+					lwc_string_data(scheme),
+					lwc_string_data(host),
+					port != NULL ? ":" : "", port != NULL ?
+					lwc_string_data(port) : "");
+		if (scheme != NULL)
+			lwc_string_unref(scheme);
+		if (host != NULL)
+			lwc_string_unref(host);
+		if (port != NULL)
+			lwc_string_unref(port);
+	}
+	if (inner != NULL)
+		nsurl_unref(inner);
 }
 
 struct host_node *host_frame_element(struct browser_window *bw)

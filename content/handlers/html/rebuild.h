@@ -18,6 +18,7 @@
 
 struct html_content;
 struct dom_node;
+struct nsurl;
 
 /** Note a change of the document. The layout is updated a little later. */
 void html_dirty(struct html_content *c);
@@ -88,5 +89,9 @@ struct nsurl *html_script_url(struct hlcache_handle *h);
 
 /** Tell scripts from the main loop that the window has another size. */
 void html_plan_resize_event(struct html_content *c);
+
+/** Whether an address is the page written in the srcdoc attribute of a frame. */
+bool html_is_written_page(struct html_content *c, struct dom_node *iframe,
+		struct nsurl *url);
 
 #endif

@@ -307,10 +307,10 @@ function imageSize(e, name, at) {
 
 /** Members of elements that hold another page. */
 const FRAME = {
-	get contentWindow() { return $.frameWindow(this); },
+	get contentWindow() { return windowFor($.frameWindow(this)); },
 	get contentDocument() {
 		const w = $.frameWindow(this);
-		return w === null ? null : w.document;
+		return w === null || typeof w === "number" ? null : w.document;
 	},
 	getSVGDocument() { return this.contentDocument; }
 };

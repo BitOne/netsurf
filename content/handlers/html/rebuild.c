@@ -222,6 +222,21 @@ static int iframe_destructor(struct content_html_iframe *f)
 	return 0;
 }
 
+bool html_is_written_page(html_content *c, dom_node *iframe, nsurl *url)
+{
+	struct content_html_iframe *f = talloc_zero(NULL,
+			struct content_html_iframe);
+	char *page = f != NULL ? get_text(f, iframe, corestring_dom_srcdoc) :
+			NULL;
+	nsurl *own = page != NULL ? page_in_attribute(c, page) : NULL;
+	bool same = own != NULL && nsurl_compare(own, url, NSURL_COMPLETE);
+
+	if (own != NULL)
+		nsurl_unref(own);
+	talloc_free(f);
+	return same;
+}
+
 /** Add the description of an inline frame to the content. */
 static void add_iframe(struct scan *scan, dom_node *node)
 {

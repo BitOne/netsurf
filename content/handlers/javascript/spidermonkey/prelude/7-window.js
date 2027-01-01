@@ -735,43 +735,226 @@ function cloneMessage(value, clone) {
 	return copy(value);
 }
 
+/** What tells the ports of this page from those of others */
+const HERE = {};
+
+/**
+ * Make one end of a pair of ports. An end can move to another window, so that
+ * the two ends belong to different sites. Nothing of it may get to a script of
+ * the page: a change that a page made to the built-in objects must not see it.
+ * That is why the lists below are linked by hand.
+ */
+function newEnd() {
+	return { other: null, take: null, home: HERE, first: null, last: null };
+}
+
+/** Send a message to an end, which keeps it until its port is started. */
+function handTo(end, data, ports) {
+	const near = end.home === HERE;
+	const m = { data, ports: near ? ports : releasePorts(ports), near,
+		next: null };
+	if (end.take !== null) {
+		try {
+			end.take(m);
+		} catch {}
+	} else if (end.last === null) {
+		end.first = end.last = m;
+	} else {
+		end.last = end.last.next = m;
+	}
+}
+
 class MessagePort extends EventTarget {
-	#other = null;
-	#open = false;
-	#waiting = [];
+	#end = newEnd();
 	static join(a, b) {
-		a.#other = b;
-		b.#other = a;
+		a.#end.other = b.#end;
+		b.#end.other = a.#end;
+	}
+
+	/** Take the ends out of ports that go to another window. */
+	static #leave(ports) {
+		let list = null;
+		for (let i = ports.length - 1; i >= 0; i--) {
+			const end = ports[i].#end;
+			ports[i].#end = newEnd();
+			end.take = end.home = null;
+			for (let m = end.first; m !== null; m = m.next)
+				if (m.near) {
+					m.ports = MessagePort.#leave(m.ports);
+					m.near = false;
+				}
+			list = { end, next: list };
+		}
+		return list;
+	}
+
+	static release(ports) { return MessagePort.#leave(ports); }
+
+	/** Make ports of this page for ends that came from another window. */
+	static adopt(list) {
+		const ports = [];
+		for (; list !== null; list = list.next) {
+			const p = new MessagePort();
+			p.#end = list.end;
+			p.#end.home = HERE;
+			ports.push(p);
+		}
+		return ports;
 	}
 	postMessage(data, options) {
-		const to = this.#other;
-		if (to === null)
-			return;
-		const message = { data: cloneMessage(data, $.structuredClone),
-			ports: portsOf(options) };
-		if (to.#open)
-			to.#give(message);
-		else
-			to.#waiting.push(message);
+		const ports = portsOf(options);
+		data = cloneMessage(data, $.structuredClone);
+		if (this.#end.other !== null)
+			handTo(this.#end.other, data, ports);
 	}
-	#give(message) {
+	#give(m) {
+		const message = m.near ? { data: m.data, ports: m.ports } :
+			{ data: $.structuredClone(m.data), ports:
+			adoptPorts(m.ports) };
 		addTimer(() => fire(this, "message", message, MessageEvent),
 			0, [], false);
 	}
 	start() {
-		this.#open = true;
-		for (const message of this.#waiting.splice(0))
-			this.#give(message);
+		const end = this.#end;
+		if (end.take !== null)
+			return;
+		end.take = m => this.#give(m);
+		for (let m = end.first; m !== null; m = m.next)
+			this.#give(m);
+		end.first = end.last = null;
 	}
-	close() { this.#other = null; }
+	close() { this.#end.other = null; }
 	get onmessage() { return getHandler(this, "message"); }
 	set onmessage(f) {
 		setHandler(this, "message", f);
 		this.start();
 	}
 }
-const joinPorts = MessagePort.join;
+const joinPorts = MessagePort.join, releasePorts = MessagePort.release,
+	adoptPorts = MessagePort.adopt;
 delete MessagePort.join;
+delete MessagePort.release;
+delete MessagePort.adopt;
+
+/* Windows of other sites */
+
+const outsiders = Object.create(null);
+const OUTSIDE = { __proto__: null, window: 1, self: 1, frames: 1, parent: 1,
+	top: 1, opener: 1, closed: 1, length: 1, location: 1, postMessage: 1,
+	focus: 1, blur: 1, close: 1 };
+
+/** Get a window from what the browser gave: itself, a number or null. */
+function windowFor(w) {
+	return typeof w !== "number" ? w : outsiders[w] ??= outsideWindow(w);
+}
+
+/** Refuse what only pages of the same site may do. */
+function refuse() {
+	throw domError(18);
+}
+
+/** Get what any object must answer without an error. */
+function plainAnswer(name) {
+	return typeof name === "symbol" || name === "then" ? undefined :
+		refuse();
+}
+
+/** Make an object that stands for something of another site. */
+function outsideObject(get, set, known) {
+	return new Proxy(Object.create(null), {
+		get: (target, name) => get(name),
+		set: (target, name, v) => set(name, v),
+		has: (target, name) => known(name) || plainAnswer(name) ===
+			null,
+		ownKeys: () => [],
+		getOwnPropertyDescriptor: (target, name) => known(name) ? {
+			value: get(name), writable: true, enumerable: false,
+			configurable: true } : plainAnswer(name),
+		defineProperty: refuse,
+		deleteProperty: refuse,
+		getPrototypeOf: () => null,
+		setPrototypeOf: (target, to) => to === null,
+		isExtensible: () => true,
+		preventExtensions: refuse
+	});
+}
+
+/** Make the location of a window of another site, it can only be changed. */
+function outsideLocation(id) {
+	const go = (v, post) => {
+		const to = $.page("join", String(v), document.baseURI);
+		if (to === null)
+			throw domError(12);
+		$.windowGo(id, to, post);
+	};
+	return outsideObject(name => name === "replace" || name === STATE ? go :
+		plainAnswer(name), (name, v) => {
+			if (name !== "href")
+				refuse();
+			go(v);
+			return true;
+		}, name => name === "replace");
+}
+
+/** Send a message to a window of another site. */
+function postOutside(id, data, options, transfer) {
+	let to = typeof options === "object" && options !== null ?
+		options.targetOrigin : options;
+	const ports = portsOf(transfer || options);
+	to = to === undefined ? "/" : String(to);
+	if (to !== "*" && to !== "/")
+		try {
+			to = new URL(to).origin;
+		} catch {
+			throw domError(12);
+		}
+	data = cloneMessage(data, $.structuredClone);
+	$.windowPost(id, data, to, releasePorts(ports));
+}
+
+/** Make an object that stands for a window of another site. */
+function outsideWindow(id) {
+	const place = outsideLocation(id), nothing = () => {};
+	const post = (data, options, transfer) => postOutside(id, data,
+		options, transfer);
+	const known = name => name in OUTSIDE || typeof name === "string" &&
+		/^\d+$/.test(name) && +name < $.windowAsk(id, "length");
+	const w = outsideObject(name => {
+		switch (name) {
+		case "window": case "self": case "frames":
+			return w;
+		case "parent": case "top":
+			return windowFor($.windowAsk(id, name)) || w;
+		case "opener":
+			return null;
+		case "closed": case "length":
+			return $.windowAsk(id, name);
+		case "location":
+			return place;
+		case "postMessage":
+			return post;
+		case "focus": case "blur": case "close":
+			return nothing;
+		}
+		return known(name) ? windowFor($.windowAsk(id, "frame",
+			+name)) : plainAnswer(name);
+	}, (name, v) => {
+		if (name !== "location")
+			refuse();
+		place.href = v;
+		return true;
+	}, known);
+	return w;
+}
+
+/** Take a message from a window of another site. */
+handlers.posted = (data, origin, source, ends) => {
+	const message = { data: $.structuredClone(data), origin, ports:
+		adoptPorts(ends), source: windowFor(source) };
+	addTimer(() => fire(window, "message", message, MessageEvent), 0, [],
+		false);
+};
+
 class MessageChannel {
 	port1 = new MessagePort();
 	port2 = new MessagePort();
@@ -962,13 +1145,8 @@ Object.defineProperties(window, {
 		$.inWorker },
 	location: { get: () => location, set: v => { location.href = v; },
 		enumerable: true, configurable: $.inWorker },
-	top: { get: () => {
-		let w = window;
-		for (let p = $.windowParent(); p !== null && p !== w;
-				p = p.parent === p ? null : p.parent)
-			w = p;
-		return w;
-	}, enumerable: true, configurable: $.inWorker }
+	top: { get: () => windowFor($.windowParent("top")) || window,
+		enumerable: true, configurable: $.inWorker }
 });
 
 /** Add a window property that a page can replace. */
@@ -991,7 +1169,7 @@ const localStorage = makeStorage();
 const sessionStorage = makeStorage();
 for (const [name, get] of Object.entries({
 	self: () => window, frames: () => window,
-	parent: () => $.windowParent() || window,
+	parent: () => windowFor($.windowParent()) || window,
 	opener: () => null,
 	frameElement: () => $.windowParent(true),
 	length: () => document.querySelectorAll("iframe,frame").length,

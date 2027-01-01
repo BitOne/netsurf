@@ -109,6 +109,8 @@ struct jsthread {
 	bool inner = false;
 	jsthread *owner = nullptr;
 	std::unordered_set<jsthread *> workers;
+	uint32_t id = 0;	/**< stands for the window on other sites */
+	std::string origin;	/**< as in MessageEvent, or "null" */
 };
 
 struct jsheap {
@@ -2305,20 +2307,143 @@ static bool focused(JSContext *cx, unsigned argc, JS::Value *vp)
 	return true;
 }
 
-/** Find the window around this one: true for the top, or its element. */
+/** Whether the scripts of two pages may use each other. */
+static bool same_origin(jsthread *a, jsthread *b)
+{
+	if (a == b)
+		return true;
+	return a->origin != "null" && a->origin == b->origin;
+}
+
+/**
+ * Give a window to a script: the window itself when it has the same origin,
+ * else only a number. All pages share one compartment, so an object of another
+ * site would give a script all of that site.
+ */
+static void set_window(jsthread *me, jsthread *other, JS::MutableHandleValue out)
+{
+	if (other == nullptr || other->closed)
+		out.setNull();
+	else if (same_origin(me, other))
+		out.setObject(*other->global);
+	else
+		out.setNumber(other->id);
+}
+
+/** Get the thread around one, or the outermost. */
+static jsthread *thread_around(jsthread *t, bool top)
+{
+	jsthread *found = nullptr, *next = t;
+
+	while (next != nullptr && !next->closed &&
+			(next = host_parent_thread(next->bw)) != nullptr) {
+		found = next;
+		if (!top)
+			break;
+	}
+	return found;
+}
+
+/** Find a window of another site by its number. */
+static jsthread *thread_by_id(HandleValue id)
+{
+	for (jsthread *t : live_threads)
+		if (id.isNumber() && t->id == id.toNumber())
+			return t->closed ? nullptr : t;
+	return nullptr;
+}
+
+/** Find the window around this one: "top" for the outermost, true for the
+ * element that shows this one. */
 static bool window_parent(JSContext *cx, unsigned argc, JS::Value *vp)
 {
 	CallArgs args = JS::CallArgsFromVp(argc, vp);
 	jsthread *t = current(cx);
-	jsthread *parent = t->closed ? nullptr : host_parent_thread(t->bw);
+	jsthread *parent = thread_around(t, args.get(0).isString());
 
-	if (parent == nullptr) {
-		args.rval().setNull();
+	args.rval().setNull();
+	if (args.get(0).isTrue() && parent != nullptr)
+		return !same_origin(t, parent) || wrap(cx,
+				host_frame_element(t->bw), args.rval());
+	set_window(t, parent, args.rval());
+	return true;
+}
+
+/** Ask for what every site may know of a window: number, question, place. */
+static bool window_ask(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	jsthread *t = current(cx), *other = thread_by_id(args.get(0));
+	utf8 what;
+
+	if (!what.get(cx, args.get(1)))
+		return false;
+	std::string w(what.s, what.n);
+	args.rval().setNull();
+	if (w == "closed")
+		args.rval().setBoolean(other == nullptr);
+	else if (w == "length")
+		args.rval().setInt32(other != nullptr ?
+				host_child_count(other->bw) : 0);
+	else if (w == "frame" && other != nullptr && args.get(2).isInt32())
+		set_window(t, host_child_thread(other->bw,
+				args.get(2).toInt32()), args.rval());
+	else if ((w == "parent" || w == "top") && other != nullptr)
+		set_window(t, thread_around(other, w == "top"), args.rval());
+	return true;
+}
+
+/** Load a page in a window of another site: number, address, form data. */
+static bool window_go(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	jsthread *t = current(cx), *other = thread_by_id(args.get(0));
+	utf8 url, post;
+
+	if (!url.get(cx, args.get(1)) || (!args.get(2).isUndefined() &&
+			!post.get(cx, args.get(2))))
+		return false;
+	if (other != nullptr && !t->closed)
+		host_navigate(other->bw, t->content, url.s, post.s);
+	args.rval().setUndefined();
+	return true;
+}
+
+/**
+ * Send a message to a window of another site: number, data, origin that the
+ * window must have or "*", ports. The window makes its own copy of the data.
+ */
+static bool window_post(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	jsthread *t = current(cx), *other = thread_by_id(args.get(0));
+	utf8 wanted;
+
+	if (!wanted.get(cx, args.get(2)))
+		return false;
+	args.rval().setUndefined();
+	if (other == nullptr || t->closed || other->handlers == nullptr)
 		return true;
+	std::string w(wanted.s, wanted.n);
+	if (w != "*" && w != other->origin)
+		return true;
+	const std::string &from = t->origin;
+	{
+		enter in(other);
+		JS::RootedValueArray<4> message(cx);
+		RootedValue unused(cx);
+		JSString *origin = JS_NewStringCopyN(cx, from.data(),
+				from.size());
+		if (origin != nullptr) {
+			message[0].set(args.get(1));
+			message[1].setString(origin);
+			set_window(other, t, message[2]);
+			message[3].set(args.get(3));
+			call_handler(cx, other, "posted", message, &unused);
+		}
+		JS_ClearPendingException(cx);
 	}
-	if (args.get(0).isTrue())
-		return wrap(cx, host_frame_element(t->bw), args.rval());
-	args.rval().setObject(*parent->global);
+	leave(other);
 	return true;
 }
 
@@ -2331,9 +2456,7 @@ static bool frame_window(JSContext *cx, unsigned argc, JS::Value *vp)
 	if (n == nullptr)
 		return false;
 	jsthread *t = host_frame_thread(n, &doc);
-	args.rval().setNull();
-	if (t != nullptr && !t->closed)
-		args.rval().setObject(*t->global);
+	set_window(current(cx), t, args.rval());
 	return true;
 }
 
@@ -3138,6 +3261,9 @@ static const JSFunctionSpec services[] = {
 	JS_FN("wake", wake, 1, 0),
 	JS_FN("watch", watch, 1, 0),
 	JS_FN("windowParent", window_parent, 1, 0),
+	JS_FN("windowAsk", window_ask, 3, 0),
+	JS_FN("windowGo", window_go, 3, 0),
+	JS_FN("windowPost", window_post, 4, 0),
 	JS_FN("windowSize", window_size, 1, 0),
 	JS_FS_END
 };
@@ -3263,8 +3389,18 @@ static nserror make_thread(browser_window *bw, html_content *content,
 	}
 	t->global.init(cx, global);
 	t->bw = bw;
+	static uint32_t last_id;
+	t->id = ++last_id;
 	live_threads.insert(t);
 	t->content = content;
+	if (owner != nullptr) {
+		t->origin = owner->origin;
+	} else {
+		char origin[512];
+
+		host_origin(bw, content, origin, sizeof(origin));
+		t->origin = origin;
+	}
 	t->owner = owner;
 	t->inner = owner != nullptr || host_is_frame(bw);
 	if (owner == nullptr)
