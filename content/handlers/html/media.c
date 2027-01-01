@@ -83,6 +83,8 @@ struct samples {
 	int next;		/**< the next one to decode */
 	int source;		/**< where they come from, or -1 */
 	bool again;		/**< the next one does not follow the last */
+	int64_t *range;		/**< start and end of each part without a gap */
+	int ranges;		/**< count of these parts, -1 if not known */
 };
 
 /** A decoder for one kind of samples */
@@ -274,6 +276,7 @@ static void cut_samples(struct media *m, enum media_kind kind, int from, int to)
 	}
 	memmove(l->s + from, l->s + to, (l->count - to) * sizeof(*l->s));
 	l->count -= to - from;
+	l->ranges = -1;
 	if (l->next >= to)
 		l->next -= to - from;
 	else if (l->next > from)
@@ -353,6 +356,7 @@ static void take_sample(void *pw, struct media_sample *s)
 	memmove(l->s + at + 1, l->s + at, (l->count - at) * sizeof(*l->s));
 	l->s[at] = s;
 	l->count++;
+	l->ranges = -1;
 	if (behind) {
 		l->next = at;
 		while (l->next > 0 && l->s[l->next]->key == false)
@@ -1030,6 +1034,7 @@ static void destroy(struct media *m)
 	for (i = 0; i < MEDIA_KINDS; i++) {
 		cut_samples(m, i, 0, m->samples[i].count);
 		free(m->samples[i].s);
+		free(m->samples[i].range);
 	}
 	for (i = 0; i < MEDIA_SOURCES; i++)
 		media_reader_destroy(m->sources[i].reader);
@@ -1228,14 +1233,40 @@ void html_media_drop(dom_node *n, unsigned int source)
 	pthread_mutex_unlock(&m->lock);
 }
 
+/** Find the parts of the samples that have no gap. */
+static void find_ranges(struct samples *l)
+{
+	const struct media_sample *s;
+	int64_t *more, *r = l->range;
+	int i, found = 0;
+
+	for (i = 0; i < l->count; i++) {
+		s = l->s[i];
+		if (i == 0 || s->dts > l->s[i - 1]->dts +
+				l->s[i - 1]->length + GAP) {
+			if (found % 16 == 0) {
+				more = realloc(l->range, (found + 16) * 2 *
+						sizeof(*more));
+				if (more == NULL)
+					break;
+				l->range = more;
+			}
+			r = l->range + found++ * 2;
+			r[0] = max(s->pts, 0);
+			r[1] = s->pts;
+		}
+		r[0] = max(0, min(r[0], s->pts));
+		r[1] = max(r[1], s->pts + s->length);
+	}
+	l->ranges = found;
+}
+
 /* exported function documented in html/media.h */
 int html_media_ranges(dom_node *n, unsigned int source, int64_t *out, int count)
 {
 	struct media *m = media_of(n);
-	const struct samples *l = NULL;
-	const struct media_sample *s;
-	int64_t end;
-	int i, found = 0, kind;
+	struct samples *l = NULL;
+	int found = 0, kind;
 
 	if (m == NULL)
 		return 0;
@@ -1243,19 +1274,11 @@ int html_media_ranges(dom_node *n, unsigned int source, int64_t *out, int count)
 	for (kind = 0; kind < MEDIA_KINDS && l == NULL; kind++)
 		if (m->samples[kind].source == (int) source)
 			l = &m->samples[kind];
-	for (i = 0; l != NULL && i < l->count; i++) {
-		s = l->s[i];
-		if (i == 0 || s->dts > l->s[i - 1]->dts +
-				l->s[i - 1]->length + GAP) {
-			if (found == count)
-				break;
-			out[found * 2] = max(s->pts, 0);
-			out[found * 2 + 1] = s->pts;
-			found++;
-		}
-		end = s->pts + s->length;
-		out[found * 2 - 2] = max(0, min(out[found * 2 - 2], s->pts));
-		out[found * 2 - 1] = max(out[found * 2 - 1], end);
+	if (l != NULL && l->count > 0) {
+		if (l->ranges < 0)
+			find_ranges(l);
+		found = min(l->ranges, count);
+		memcpy(out, l->range, found * 2 * sizeof(*out));
 	}
 	pthread_mutex_unlock(&m->lock);
 	return found;

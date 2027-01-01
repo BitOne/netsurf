@@ -2032,6 +2032,18 @@ static void note_cover(const struct box *box, const struct rect *clip,
 		cover_seen = true;
 }
 
+/** Whether a box and all that it holds have a hidden visibility. */
+static bool is_hidden(const struct box *b)
+{
+	if (b->style != NULL && css_computed_visibility(b->style) ==
+			CSS_VISIBILITY_VISIBLE)
+		return false;
+	for (b = b->children; b != NULL; b = b->next)
+		if (is_hidden(b) == false)
+			return false;
+	return true;
+}
+
 /** Paint a layer and the layers it holds, with the effects of its box. */
 static bool redraw_whole_layer(const html_content *html, int index,
 		const struct rect *clip, const struct redraw_context *ctx)
@@ -2055,7 +2067,7 @@ static bool redraw_whole_layer(const html_content *html, int index,
 
 	if (index == stop_layer)
 		return false;
-	if (opacity <= 0 || is_covered(b))
+	if (opacity <= 0 || is_covered(b) || is_hidden(b))
 		return true;
 	if (html_box_is_group(b) == false)
 		return redraw_layer_group(html, index, clip, ctx, true);
