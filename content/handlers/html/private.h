@@ -316,6 +316,8 @@ typedef struct html_content {
 	bool early_layout; /**< the layout is for scripts only */
 	int early_x; /**< scroll place set by scripts while loading */
 	int early_y; /**< the same from top to bottom */
+	int seen_x; /**< scroll place when a script asked what moved */
+	int seen_y; /**< the same from top to bottom */
 
 	/** Objects of the previous box tree during an update */
 	struct content_html_object *old_objects;

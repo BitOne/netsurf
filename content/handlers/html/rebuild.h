@@ -25,6 +25,12 @@ void html_dirty(struct html_content *c);
 /** Note that an object arrived. The page is laid out a little later. */
 void html_relayout(struct html_content *c);
 
+/** Note that boxes of a page may have another place, or none. */
+void html_moved(void);
+
+/** Get a number that changes each time html_moved() is called. */
+unsigned int html_move_count(void);
+
 /** Update the layout now if the document changed. */
 void html_flush(struct html_content *c);
 

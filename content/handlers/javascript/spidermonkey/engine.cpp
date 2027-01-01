@@ -56,6 +56,7 @@
 #include "canvas_script.h"
 #include "media_script.h"
 #include "host.h"
+#include "script_cache.h"
 #include "selectors.h"
 
 extern "C" {
@@ -103,6 +104,7 @@ struct jsthread {
 	bool closed = false;
 	bool destroy = false;
 	bool sheets_pending = false;
+	bool inner = false;
 	jsthread *owner = nullptr;
 	std::unordered_set<jsthread *> workers;
 };
@@ -126,6 +128,10 @@ static std::unordered_set<host_node *> *traced_roots;
 static int depth;
 static uint32_t version;
 static bool collect_planned;
+
+/** How often a function runs before the engine optimises it. With the usual
+ * 1500 the work for functions that only run while a page loads is lost. */
+#define ION_USES 3000
 
 /* Wrappers */
 
@@ -1251,6 +1257,25 @@ static bool node_array(JSContext *cx, const std::vector<host_node *> &found,
 	return true;
 }
 
+/**
+ * Get a node and what is below it, also in shadow roots, as far as the elements
+ * are or could become custom elements: root, name or undefined for all names.
+ */
+static bool customs(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	host_node *root = node_argument(cx, args.get(0));
+	std::vector<host_node *> found;
+	utf8 name;
+
+	if (root == nullptr || !name.optional(cx, args.get(1)))
+		return false;
+	for (host_node *n = root; n != nullptr; n = next_with_shadows(n, root))
+		if (host_may_be_custom(n, name.s, name.n))
+			found.push_back(n);
+	return node_array(cx, found, args.rval());
+}
+
 /** Get all elements that match a selector, as an array. */
 static bool query_all(JSContext *cx, unsigned argc, JS::Value *vp)
 {
@@ -1617,6 +1642,28 @@ static bool rect(JSContext *cx, unsigned argc, JS::Value *vp)
 	if (array == nullptr)
 		return false;
 	args.rval().setObject(*array);
+	return true;
+}
+
+/** Get a number that stays the same while nothing on the page moves. */
+static bool moves(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	jsthread *t = current(cx);
+
+	JS::CallArgsFromVp(argc, vp).rval().setNumber(
+			host_moves(t->closed ? nullptr : t->content));
+	return true;
+}
+
+/** Tell if a node is in a document, also below a shadow root. */
+static bool connected(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	host_node *n = node_argument(cx, args.get(0));
+
+	if (n == nullptr)
+		return false;
+	args.rval().setBoolean(host_is_connected(n));
 	return true;
 }
 
@@ -2984,6 +3031,8 @@ static const JSFunctionSpec services[] = {
 	JS_FN("byId", by_id, 2, 0),
 	JS_FN("byTag", by_tag, 3, 0),
 	JS_FN("children", children, 2, 0),
+	JS_FN("connected", connected, 1, 0),
+	JS_FN("customs", customs, 2, 0),
 	JS_FN("create", create, 4, 0),
 	JS_FN("data", data, 2, 0),
 	JS_FN("decode", decode, 3, 0),
@@ -3011,6 +3060,7 @@ static const JSFunctionSpec services[] = {
 	JS_FN("queryAll", query_all, 2, 0),
 	JS_FN("random", random_bytes, 1, 0),
 	JS_FN("rect", rect, 1, 0),
+	JS_FN("moves", moves, 0, 0),
 	JS_FN("skipped", skipped, 1, 0),
 	JS_FN("run", run_text, 2, 0),
 	JS_FN("scrollTo", scroll_to, 3, 0),
@@ -3076,7 +3126,11 @@ void js_initialise(void)
 	JS_SetGCParameter(cx, JSGC_MAX_BYTES, 0xffffffff);
 	JS_SetGCParameter(cx, JSGC_INCREMENTAL_GC_ENABLED, 0);
 	JS_SetGCParameter(cx, JSGC_COMPACTING_ENABLED, 0);
+	JS_SetGCParameter(cx, JSGC_ALLOCATION_THRESHOLD, 64);
 	JS_SetGlobalJitCompilerOption(cx, JSJITCOMPILER_WRITE_PROTECT_CODE, 0);
+	JS_SetGlobalJitCompilerOption(cx, JSJITCOMPILER_ION_NORMAL_WARMUP_TRIGGER,
+			ION_USES);
+	JS::ContextOptionsRef(cx).setAsyncStack(false);
 	JS_SetNativeStackQuota(cx, 1024 * 1024);
 	js::UseInternalJobQueues(cx);
 	JS::SetPromiseRejectionTrackerCallback(cx, on_rejection);
@@ -3085,6 +3139,7 @@ void js_initialise(void)
 		context = nullptr;
 		return;
 	}
+	script_cache_init(cx);
 	traced_roots = new std::unordered_set<host_node *>;
 	JS_SetGCCallback(cx, on_gc, nullptr);
 	js::SetPreserveWrapperCallbacks(cx, preserve_wrapper,
@@ -3117,6 +3172,7 @@ void js_finalise(void)
 {
 	if (context == nullptr)
 		return;
+	script_cache_finish();
 	delete prelude_stencil;
 	delete first_global;
 	JS_DestroyContext(context);
@@ -3136,7 +3192,8 @@ void js_destroyheap(jsheap *heap)
 	delete heap;
 }
 
-/** Collect the memory of pages that went away. */
+/** Collect the memory of pages that went away. Frames and workers come and go
+ * while a page runs, their memory waits for the next usual collection. */
 static void collect(void *pw)
 {
 	collect_planned = false;
@@ -3147,9 +3204,10 @@ static void collect(void *pw)
 static void free_thread(jsthread *t)
 {
 	t->global.reset();
-	if (!collect_planned)
+	if (!t->inner && !collect_planned) {
 		host_schedule(1000, collect, nullptr);
-	collect_planned = true;
+		collect_planned = true;
+	}
 }
 
 /** Make a global object and run the prelude in it. A worker has an owner. */
@@ -3175,6 +3233,7 @@ static nserror make_thread(browser_window *bw, html_content *content,
 	live_threads.insert(t);
 	t->content = content;
 	t->owner = owner;
+	t->inner = owner != nullptr || host_is_frame(bw);
 	if (owner == nullptr)
 		t->document = host_content_document(content);
 	else
@@ -3266,18 +3325,15 @@ bool js_exec(jsthread *t, const uint8_t *txt, size_t length, const char *name)
 		return false;
 	{
 		enter in(t);
-		JS::CompileOptions options(context);
 		RootedValue unused(context);
 		JS::RootedValueArray<1> script(context), before(context);
 		call_handler(context, t, "parsed", before, &unused);
 		if (wrap(context, host_running_script(t->content), script[0]))
 			call_handler(context, t, "script", script, before[0]);
-		JS::SourceText<mozilla::Utf8Unit> source;
-		options.setFileAndLine(name != nullptr ? name : "script", 1);
-		ok = source.init(context, (const char *)txt, length,
-				JS::SourceOwnership::Borrowed) &&
-				JS::Evaluate(context, options, source,
-				&unused);
+		JS::RootedScript code(context, script_cache_compile(context,
+				(const char *)txt, length, name != nullptr ?
+				name : "script"));
+		ok = code != nullptr && JS_ExecuteScript(context, code);
 		if (!ok)
 			report(context);
 		call_handler(context, t, "script", before, &unused);

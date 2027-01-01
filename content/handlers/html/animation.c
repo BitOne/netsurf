@@ -2693,6 +2693,7 @@ static void move_boxes(html_content *c, struct box *box, dom_node *node)
 			box->y -= box->transform->y;
 		}
 		html_transform_box(box, &c->unit_len_ctx);
+		html_moved();
 	}
 	for (b = box->children; b != NULL; b = b->next)
 		if (b->node == NULL || b->node == node)

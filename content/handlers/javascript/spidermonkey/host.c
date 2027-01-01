@@ -1057,6 +1057,57 @@ bool host_rect(struct host_node *n, int out[24])
 	return rect_of(n, out);
 }
 
+unsigned int host_moves(html_content *c)
+{
+	int x, y;
+
+	if (c == NULL)
+		return 0;
+	host_flush(H(c->document));
+	page_scroll(c, c->bw, &x, &y);
+	if (x != c->seen_x || y != c->seen_y)
+		html_moved();
+	c->seen_x = x;
+	c->seen_y = y;
+	return html_move_count();
+}
+
+bool host_is_connected(struct host_node *n)
+{
+	struct host_node *next = n;
+
+	while (next != NULL) {
+		n = next;
+		next = host_parent(n);
+		if (next == NULL)
+			next = host_shadow_host(n);
+	}
+	return host_type(n) == DOM_DOCUMENT_NODE;
+}
+
+bool host_may_be_custom(struct host_node *n, const char *name, size_t length)
+{
+	dom_string *s;
+	bool has = false;
+
+	if (host_type(n) != DOM_ELEMENT_NODE)
+		return false;
+	s = dom_script_name(N(n));
+	if (s != NULL && memchr(dom_string_data(s), '-',
+			dom_string_byte_length(s)) != NULL && (name == NULL ||
+			(dom_string_byte_length(s) >= length &&
+			strncasecmp(dom_string_data(s) +
+			dom_string_byte_length(s) - length, name, length) ==
+			0)))
+		return true;
+	if (name == NULL && html_has_script_state(N(n), HTML_STATE_UPGRADED))
+		return true;
+	if (dom_script_name_used(DOM_SCRIPT_NAMES, "is", 2))
+		dom_element_has_attribute((dom_element *)n, corestring_dom_is,
+				&has);
+	return has;
+}
+
 /** Get what host_bounds() gives, from the last layout. */
 static bool bounds_of(struct host_node *n, double out[4])
 {
@@ -1173,6 +1224,7 @@ void host_scroll_to(struct host_node *n, html_content *c,
 	host_flush(n);
 	box = box_for_node(N(n));
 	if (box != NULL && box_set_scroll(box, x, y)) {
+		html_moved();
 		html__redraw_a_box(host_content(n), box);
 		html_scroll_note(host_content(n), N(n));
 	}
@@ -2278,6 +2330,16 @@ void host_schedule(int ms, void (*fn)(void *), void *pw)
 void host_log(const char *s)
 {
 	fprintf(stderr, "js: %s\n", s);
+}
+
+bool host_is_frame(struct browser_window *bw)
+{
+	return bw != NULL && bw->parent != NULL;
+}
+
+const char *host_cache_folder(void)
+{
+	return nsoption_charp(disc_cache_path);
 }
 
 /** A request made by a script. */

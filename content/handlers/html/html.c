@@ -64,6 +64,7 @@
 #include "html/private.h"
 #include "html/xml.h"
 #include "html/filter.h"
+#include "html/filter_cache.h"
 #include "html/dom_event.h"
 #include "html/css.h"
 #include "html/object.h"
@@ -1184,6 +1185,7 @@ static void html_reformat(struct content *c, int width, int height)
 	nsu_getmonotonic_ms(&ms_before);
 
 	htmlc->reflowing = true;
+	html_moved();
 
 	if (htmlc->bw == NULL || htmlc->page != NULL ||
 			browser_window_frame_size(htmlc->bw, &view_width,
@@ -1358,6 +1360,7 @@ static void html_destroy(struct content *c)
 	NSLOG(netsurf, INFO, "content %p", c);
 
 	html_rebuild_cancel(html);
+	filter_cache_forget(html);
 	html_loose_image_free(html);
 	html_lazy_images_free(html);
 	html_scroll_free(html);

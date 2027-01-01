@@ -252,9 +252,10 @@ static nserror mapped_read(const struct redraw_context *ctx,
 {
 	const struct mapped *to = mapped_of(ctx);
 	struct rect r = map_rect(to, area);
-	uint32_t *data, *row;
+	uint32_t *data, *row, *line;
 	nserror error;
-	int x, y, from_x, from_y, width;
+	int x, y, from_x, from_y, width, columns = area->x1 - area->x0;
+	int *from;
 
 	if (to->to->plot->read == NULL)
 		return NSERROR_NOT_IMPLEMENTED;
@@ -264,23 +265,34 @@ static nserror mapped_read(const struct redraw_context *ctx,
 	r.y1 = min(max(r.y1, r.y0 + 1), to->clip.y1);
 	if (r.x0 >= r.x1 || r.y0 >= r.y1)
 		return NSERROR_BAD_PARAMETER;
+	if (to->sx == 1 && to->sy == 1 && r.x1 - r.x0 == columns &&
+			r.y1 - r.y0 == area->y1 - area->y0)
+		return to->to->plot->read(to->to, &r, pixels, stride);
 	width = r.x1 - r.x0;
+	if (columns <= 0)
+		return NSERROR_OK;
 	data = malloc((size_t)width * (r.y1 - r.y0) * sizeof(*data));
-	if (data == NULL)
+	from = malloc((size_t)columns * sizeof(*from));
+	if (data == NULL || from == NULL) {
+		free(data);
+		free(from);
 		return NSERROR_NOMEM;
+	}
+	for (x = 0; x < columns; x++) {
+		from_x = floor((area->x0 + x + 0.5) * to->sx + to->x);
+		from[x] = max(r.x0, min(from_x, r.x1 - 1)) - r.x0;
+	}
 	error = to->to->plot->read(to->to, &r, data, width);
 	for (y = area->y0; y < area->y1 && error == NSERROR_OK; y++) {
 		from_y = floor((y + 0.5) * to->sy + to->y);
 		from_y = max(r.y0, min(from_y, r.y1 - 1)) - r.y0;
 		row = pixels + (size_t)(y - area->y0) * stride;
-		for (x = area->x0; x < area->x1; x++) {
-			from_x = floor((x + 0.5) * to->sx + to->x);
-			from_x = max(r.x0, min(from_x, r.x1 - 1)) - r.x0;
-			row[x - area->x0] = data[(size_t)from_y * width +
-					from_x];
-		}
+		line = data + (size_t)from_y * width;
+		for (x = 0; x < columns; x++)
+			row[x] = line[from[x]];
 	}
 	free(data);
+	free(from);
 	return error;
 }
 
@@ -340,6 +352,14 @@ static void paint_job(const struct redraw_context *ctx, void *pw)
 			job->paint, job->pw);
 }
 
+/** Get the whole number below a number that is small enough for an integer. */
+static int below(double v)
+{
+	int i = v;
+
+	return i - (i > v);
+}
+
 /** Get the place of a pixel in a bitmap, or NULL for one outside. */
 static const unsigned char *pixel(const unsigned char *data, size_t stride,
 		const struct rect *size, int x, int y)
@@ -365,11 +385,13 @@ static void sample(const unsigned char *black, const unsigned char *white,
 
 	x -= 0.5;
 	y -= 0.5;
-	left = floor(x + 1e-4);
-	top = floor(y + 1e-4);
+	memset(out, 0, 4 * sizeof(*out));
+	if (!(x > -2 && y > -2 && x < size->x1 + 1 && y < size->y1 + 1))
+		return;
+	left = below(x + 1e-4);
+	top = below(y + 1e-4);
 	fx = x - left < 2e-4 ? 0 : x - left;
 	fy = y - top < 2e-4 ? 0 : y - top;
-	memset(out, 0, 4 * sizeof(*out));
 	for (i = 0; i < 4; i++) {
 		part = (i & 1 ? fx : 1 - fx) * (i & 2 ? fy : 1 - fy);
 		b = pixel(black, stride, size, left + (i & 1), top + i / 2);
@@ -382,6 +404,45 @@ static void sample(const unsigned char *black, const unsigned char *white,
 			out[c] += part * b[c];
 		}
 		out[3] += part * min(cover, 255);
+	}
+}
+
+/** Whether a matrix only moves by whole pixels. */
+static bool is_whole_move(const double m[9])
+{
+	return m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 &&
+			m[6] == 0 && m[7] == 0 && m[8] == 1 &&
+			fabs(m[4]) < 1e6 && fabs(m[5]) < 1e6 &&
+			m[4] == floor(m[4]) && m[5] == floor(m[5]);
+}
+
+/** Fill a bitmap with the points of a picture that is only moved. */
+static void move_points(unsigned char *data, size_t stride,
+		const struct rect *to, int dx, int dy,
+		const unsigned char *black, const unsigned char *white,
+		size_t from_stride, const struct rect *size)
+{
+	const unsigned char *b, *w;
+	unsigned char *p;
+	int x, y, i, cover;
+
+	for (y = to->y0; y < to->y1; y++) {
+		p = data + (y - to->y0) * stride;
+		for (x = to->x0; x < to->x1; x++, p += 4) {
+			b = pixel(black, from_stride, size, x + dx, y + dy);
+			if (b == NULL) {
+				memset(p, 0, 4);
+				continue;
+			}
+			w = white + (b - black);
+			cover = 255 - max(0, max(w[0] - b[0], max(w[1] - b[1],
+					w[2] - b[2])));
+			for (i = 0; i < 3; i++)
+				p[i] = cover == 255 ? b[i] : cover == 0 ? 0 :
+						min(255, (b[i] * 510 + cover) /
+						(2 * cover));
+			p[3] = cover;
+		}
 	}
 }
 
@@ -495,11 +556,18 @@ static bool paint_turned(const struct redraw_context *ctx, const double m[9],
 		guit->bitmap->paint(white, paint_job, &job);
 	if (job.ok == false)
 		goto cleanup;
-	turn_points(guit->bitmap->get_buffer(out),
-			guit->bitmap->get_rowstride(out), to, back,
-			guit->bitmap->get_buffer(black),
-			guit->bitmap->get_buffer(white),
-			guit->bitmap->get_rowstride(black), &job.size);
+	if (is_whole_move(back))
+		move_points(guit->bitmap->get_buffer(out),
+				guit->bitmap->get_rowstride(out), to, back[4],
+				back[5], guit->bitmap->get_buffer(black),
+				guit->bitmap->get_buffer(white),
+				guit->bitmap->get_rowstride(black), &job.size);
+	else
+		turn_points(guit->bitmap->get_buffer(out),
+				guit->bitmap->get_rowstride(out), to, back,
+				guit->bitmap->get_buffer(black),
+				guit->bitmap->get_buffer(white),
+				guit->bitmap->get_rowstride(black), &job.size);
 	guit->bitmap->set_opaque(out, false);
 	guit->bitmap->modified(out);
 	ok = ctx->plot->clip(ctx, to) == NSERROR_OK && ctx->plot->bitmap(ctx,

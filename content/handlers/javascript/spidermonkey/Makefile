@@ -8,7 +8,7 @@ $(OBJROOT)/spidermonkey/prelude.js.inc: $(wildcard content/handlers/javascript/s
 
 content/handlers/javascript/spidermonkey/engine.cpp: $(OBJROOT)/spidermonkey/prelude.js.inc
 
-S_JAVASCRIPT += content.c spidermonkey/host.c spidermonkey/selectors.cpp spidermonkey/canvas.cpp spidermonkey/media.cpp spidermonkey/crypto.cpp spidermonkey/engine.cpp
+S_JAVASCRIPT += content.c spidermonkey/host.c spidermonkey/selectors.cpp spidermonkey/canvas.cpp spidermonkey/media.cpp spidermonkey/crypto.cpp spidermonkey/script_cache.cpp spidermonkey/engine.cpp
 
 CXXFLAGS += -g -O2 -std=gnu++20 -fno-rtti -fno-exceptions -Wno-invalid-offsetof \
 	$(shell pkg-config --cflags mozjs-140) -I$(OBJROOT)/spidermonkey

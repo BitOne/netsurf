@@ -666,9 +666,25 @@ static void plan(html_content *c)
 	guit->misc->schedule(delay, rebuild_timer, c);
 }
 
+/** How often boxes have moved, in all pages. */
+static unsigned int move_count;
+
+/* exported function documented in html/rebuild.h */
+void html_moved(void)
+{
+	move_count++;
+}
+
+/* exported function documented in html/rebuild.h */
+unsigned int html_move_count(void)
+{
+	return move_count;
+}
+
 /* exported function documented in html/rebuild.h */
 void html_dirty(html_content *c)
 {
+	html_moved();
 	c->dirty = true;
 	plan(c);
 }
@@ -685,6 +701,7 @@ void html_drop_early_layout(html_content *c)
 {
 	if (c->early_layout == false)
 		return;
+	html_moved();
 	keep_scroll(c->layout, &c->kept_scroll);
 	forget_node_boxes(c->layout);
 	forget_boxes(c);

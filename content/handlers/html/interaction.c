@@ -61,6 +61,7 @@
 #include "html/font.h"
 #include "html/form_internal.h"
 #include "html/private.h"
+#include "html/rebuild.h"
 #include "html/imagemap.h"
 #include "html/interaction.h"
 #include "html/textselection.h"
@@ -1687,6 +1688,7 @@ void html_overflow_scroll_callback(void *client_data,
 	switch(scrollbar_data->msg) {
 	case SCROLLBAR_MSG_MOVED:
 
+		html_moved();
 		if (html->reflowing == true) {
 			/* Can't redraw during layout, and it will
 			 * be redrawn after layout anyway. */

@@ -202,8 +202,8 @@ int html_top_place(dom_node *node)
 	return (uintptr_t)data / HTML_STATE_ORDER;
 }
 
-/** Tell if a state was set by the script engine. */
-static bool has_script_state(dom_node *node, unsigned int state)
+/* exported function documented in html/states.h */
+bool html_has_script_state(dom_node *node, unsigned int state)
 {
 	void *data = NULL;
 
@@ -410,7 +410,7 @@ static int value_state(dom_node *node)
 			(is_one_of(node, " textarea ") ||
 			is_one_of(node, " input ")))
 		return -1;
-	return has_script_state(node, HTML_STATE_CUSTOM_ERROR) ||
+	return html_has_script_state(node, HTML_STATE_CUSTOM_ERROR) ||
 			is_missing(node) || is_mistyped(node) ||
 			range_state(node) == 1;
 }
@@ -639,7 +639,7 @@ bool html_node_has_state(dom_node *node, int state, const char *value,
 			return false;
 		if (has_type(node, " radio "))
 			return group_is_off(node);
-		return has_type(node, " checkbox ") && has_script_state(node,
+		return has_type(node, " checkbox ") && html_has_script_state(node,
 				HTML_STATE_INDETERMINATE);
 	case STATE_DEFAULT:
 		return is_default(node);
@@ -666,7 +666,7 @@ bool html_node_has_state(dom_node *node, int state, const char *value,
 	case STATE_DEFINED:
 		return dom_script_name(node) == NULL || strchr(dom_string_data(
 				dom_script_name(node)), '-') == NULL ||
-				has_script_state(node, HTML_STATE_UPGRADED);
+				html_has_script_state(node, HTML_STATE_UPGRADED);
 	case STATE_HEADING:
 		return is_heading(node, value, length);
 	case STATE_DIR:
@@ -684,9 +684,9 @@ bool html_node_has_state(dom_node *node, int state, const char *value,
 		return is_one_of(node, " slot ") && dom_script_shown_first(
 				node) != dom_script_first(node);
 	case STATE_MODAL:
-		return has_script_state(node, HTML_STATE_MODAL);
+		return html_has_script_state(node, HTML_STATE_MODAL);
 	case STATE_POPOVER_OPEN:
-		return has_script_state(node, HTML_STATE_POPOVER);
+		return html_has_script_state(node, HTML_STATE_POPOVER);
 	}
 	return false;
 }

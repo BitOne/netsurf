@@ -177,7 +177,24 @@ function propertyName(name) {
 /** Properties whose computed value is one word of the style engine. */
 const ONE_WORD = new Set(["position", "visibility", "float", "clear",
 	"overflow-x", "overflow-y", "box-sizing", "direction",
-	"pointer-events"]);
+	"pointer-events", "display", "opacity", "z-index", "cursor",
+	"text-align", "scroll-behavior", "content-visibility",
+	"flex-direction"]);
+
+/** Get a value of one word of an element without reading its whole style, or
+ * null if that is not possible. */
+function wordOfStyle(e, name) {
+	const word = $.styleWord(e, name);
+	if (word === null)
+		return null;
+	if (name === "opacity")
+		return /^[\d.]+$/.test(word) ? String(+word) : null;
+	if (name === "display" && /^(inline|table-cell|table-row)/.test(word) &&
+			($.styleWord(e, "float") !== "none" || /absolute|fixed/
+			.test($.styleWord(e, "position"))))
+		return "block";
+	return word;
+}
 
 class CSSStyleDeclaration {
 	#map = null;
@@ -575,7 +592,7 @@ function computedMap(e, pseudo) {
 	let known = parsedStyles.get(key);
 	if (known === undefined) {
 		known = parseStyle(text, pseudo);
-		if (parsedStyles.size >= 24)
+		if (parsedStyles.size >= 96)
 			parsedStyles.clear();
 		parsedStyles.set(key, known);
 	}
@@ -2084,5 +2101,5 @@ hide(window, "getComputedStyle", function getComputedStyle(e, pseudo) {
 		return map;
 	}, null, null, name => $.customProperty(e, pseudo || null, name),
 		pseudo === "" ? name => map !== null && version ===
-		$.version() ? null : $.styleWord(e, name) : null);
+		$.version() ? null : wordOfStyle(e, name) : null);
 });

@@ -32,6 +32,9 @@ enum html_script_state {
 /** Set or clear a state. The caller notes the change of the element. */
 void html_set_script_state(struct dom_node *node, unsigned int state, bool on);
 
+/** Tell if a state was set by the script engine. */
+bool html_has_script_state(struct dom_node *node, unsigned int state);
+
 /** Get the place of a node in the top layer from 1 on, 0 if it is not in it. */
 int html_top_place(struct dom_node *node);
 

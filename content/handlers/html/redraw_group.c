@@ -43,6 +43,7 @@
 #include "html/box.h"
 #include "html/layout_internal.h"
 #include "html/filter.h"
+#include "html/filter_cache.h"
 #include "html/picture.h"
 #include "html/redraw_group.h"
 #include "html/redraw_layers.h"
@@ -576,49 +577,79 @@ struct bitmap *html_group_keep(const struct redraw_context *ctx,
 	return b;
 }
 
+/** Get a table of the parts of 255. */
+static const float *byte_parts(void)
+{
+	static float part[256];
+	int i;
+
+	if (part[255] == 0)
+		for (i = 0; i < 256; i++)
+			part[i] = i / 255.f;
+	return part;
+}
+
+/** Paint something alone on black and on white. */
+static bool paint_twice(const struct redraw_context *ctx,
+		const struct rect *area, html_group_painter paint, void *pw,
+		struct bitmap **black, struct bitmap **white)
+{
+	bool ok = fill(ctx, area, 0) && paint(pw, area);
+
+	*black = ok ? html_paint_keep(ctx, area) : NULL;
+	ok = *black != NULL && fill(ctx, area, 0xffffff) && paint(pw, area);
+	*white = ok ? html_paint_keep(ctx, area) : NULL;
+	if (*white == NULL && *black != NULL)
+		guit->bitmap->destroy(*black);
+	return *white != NULL;
+}
+
+/** Find what was painted from how it looks on black and on white. */
+static bool find_dots(struct bitmap *black, struct bitmap *white,
+		const struct rect *area, struct picture *out)
+{
+	const float *part = byte_parts();
+	float red, green, blue, cover;
+	int x, y, gap, sb, sw;
+	uint32_t *b = pixels(black, &sb), *w = pixels(white, &sw);
+	struct dot *d;
+
+	out->w = area->x1 - area->x0;
+	out->h = area->y1 - area->y0;
+	out->dot = d = malloc(sizeof(*out->dot) * out->w * out->h);
+	if (d == NULL)
+		return false;
+	for (y = 0; y < out->h; y++, b += sb, w += sw) {
+		for (x = 0; x < out->w; x++, d++) {
+			gap = (w[x] >> 8 & 255) - (int) (b[x] >> 8 & 255);
+			cover = 1 - part[max(gap, 0)];
+			red = part[b[x] & 255];
+			green = part[b[x] >> 8 & 255];
+			blue = part[b[x] >> 16 & 255];
+			d->a = cover;
+			d->r = min(red, cover);
+			d->g = min(green, cover);
+			d->b = min(blue, cover);
+		}
+	}
+	return true;
+}
+
 /* exported function documented in html/redraw_group.h */
 bool html_group_alone(const struct redraw_context *ctx,
 		const struct rect *area, html_group_painter paint, void *pw,
 		struct picture *out)
 {
-	struct bitmap *black = NULL, *white = NULL;
-	int x, y, sb, sw;
-	uint32_t *b, *w;
-	struct dot *d;
+	struct bitmap *black, *white;
 	bool ok;
 
-	out->w = area->x1 - area->x0;
-	out->h = area->y1 - area->y0;
-	out->dot = malloc(sizeof(*out->dot) * out->w * out->h);
-	ok = out->dot != NULL && fill(ctx, area, 0) && paint(pw, area);
-	if (ok)
-		black = html_paint_keep(ctx, area);
-	ok = black != NULL && fill(ctx, area, 0xffffff) && paint(pw, area);
-	if (ok)
-		white = html_paint_keep(ctx, area);
-	if (white != NULL) {
-		b = pixels(black, &sb);
-		w = pixels(white, &sw);
-		for (y = 0, d = out->dot; y < out->h; y++, b += sb, w += sw) {
-			for (x = 0; x < out->w; x++, d++) {
-				int green = (w[x] >> 8 & 255) -
-						(int) (b[x] >> 8 & 255);
-
-				d->a = 1 - max(green, 0) / 255.f;
-				d->r = min((b[x] & 255) / 255.f, d->a);
-				d->g = min((b[x] >> 8 & 255) / 255.f, d->a);
-				d->b = min((b[x] >> 16 & 255) / 255.f, d->a);
-			}
-		}
-		guit->bitmap->destroy(white);
-	}
-	if (black != NULL)
-		guit->bitmap->destroy(black);
-	if (white == NULL) {
-		free(out->dot);
-		out->dot = NULL;
-	}
-	return white != NULL;
+	out->dot = NULL;
+	if (paint_twice(ctx, area, paint, pw, &black, &white) == false)
+		return false;
+	ok = find_dots(black, white, area, out);
+	guit->bitmap->destroy(black);
+	guit->bitmap->destroy(white);
+	return ok;
 }
 
 /* exported function documented in html/redraw_group.h */
@@ -627,6 +658,7 @@ bool html_group_read(const struct redraw_context *ctx, const struct rect *area,
 {
 	struct bitmap *b = html_paint_keep(ctx, area);
 	struct dot *d;
+	const float *part = byte_parts();
 	uint32_t *row;
 	int x, y, stride;
 
@@ -638,9 +670,9 @@ bool html_group_read(const struct redraw_context *ctx, const struct rect *area,
 	row = pixels(b, &stride);
 	for (y = 0; d != NULL && y < out->h; y++, row += stride) {
 		for (x = 0; x < out->w; x++, d++) {
-			d->r = (row[x] & 255) / 255.f;
-			d->g = (row[x] >> 8 & 255) / 255.f;
-			d->b = (row[x] >> 16 & 255) / 255.f;
+			d->r = part[row[x] & 255];
+			d->g = part[row[x] >> 8 & 255];
+			d->b = part[row[x] >> 16 & 255];
 			d->a = 1;
 		}
 	}
@@ -702,6 +734,38 @@ static void apply_filters(const struct html_paint *p, const char *s,
 			s++;
 		s += strspn(s, " ");
 	}
+}
+
+/**
+ * Paint a group alone with its filters.
+ *
+ * \param own  gets pixels that the caller frees, or NULL
+ * \return the result, or NULL
+ */
+static const struct picture *paint_filtered(const struct html_paint *p,
+		const char *filter, const struct rect *area,
+		html_group_painter paint, void *pw, struct picture *own)
+{
+	struct filter_source s = { p->c, filter, p->scale,
+			area->x1 - area->x0, area->y1 - area->y0, NULL, NULL };
+	bool keeps = filter_cache_allows(filter);
+	const struct picture *out;
+
+	if (paint_twice(p->ctx, area, paint, pw, &s.black, &s.white) == false)
+		return NULL;
+	out = keeps ? filter_cache_find(&s) : NULL;
+	if (out == NULL && find_dots(s.black, s.white, area, own)) {
+		apply_filters(p, filter, area, own, false);
+		out = keeps ? filter_cache_add(&s, own) : NULL;
+		if (out != NULL) {
+			own->dot = NULL;
+			return out;
+		}
+		out = own;
+	}
+	guit->bitmap->destroy(s.black);
+	guit->bitmap->destroy(s.white);
+	return out;
 }
 
 /* exported function documented in html/redraw_group.h */
@@ -1197,6 +1261,59 @@ bool html_group_paint_backdrop(const struct html_group *g,
 	return true;
 }
 
+/** Whether a box has only a colour and no content, border or shadow. */
+static bool is_plain(const struct html_paint *p)
+{
+	const struct box *b = p->box;
+
+	return b->type == BOX_BLOCK && css_computed_visibility(b->style) ==
+			CSS_VISIBILITY_VISIBLE && b->children == NULL && b->text ==
+			NULL && b->object == NULL && b->background == NULL &&
+			b->gadget == NULL && b->iframe == NULL &&
+			b->list_marker == NULL && b->control == 0 &&
+			b->scroll_x == NULL && b->scroll_y == NULL &&
+			b->reach == 0 && (b->flags & (REPLACE_DIM |
+			IS_REPLACED)) == 0 && p->border[0] == 0 &&
+			p->border[1] == 0 && p->border[2] == 0 &&
+			p->border[3] == 0 && html_paint_has_layers(b) ==
+			false && html_paint_has_shape(b) == false;
+}
+
+/** Paint a box that has only a colour with its opacity. */
+static bool paint_plain(const struct html_group *g, html_group_painter paint,
+		void *pw)
+{
+	const struct html_paint *p = g->place;
+	struct rect r = { max(p->edge.x0, g->area.x0), max(p->edge.y0,
+			g->area.y0), min(p->edge.x1, g->area.x1),
+			min(p->edge.y1, g->area.y1) };
+	uint32_t mix[3][256], *row;
+	struct bitmap *below;
+	css_color colour;
+	float alpha;
+	int x, y, i, k, stride;
+
+	css_computed_background_color(p->box->style, &colour);
+	alpha = (colour >> 24) * g->opacity / 255;
+	if (alpha <= 0 || r.x0 >= r.x1 || r.y0 >= r.y1)
+		return true;
+	below = html_group_keep(p->ctx, &r);
+	if (below == NULL)
+		return paint(pw, &g->area);
+	for (k = 0; k < 3; k++)
+		for (i = 0; i < 256; i++)
+			mix[k][i] = (uint32_t) (i * (1 - alpha) + (colour >>
+					(16 - 8 * k) & 255) * alpha + .5f) <<
+					(8 * k);
+	row = pixels(below, &stride);
+	for (y = r.y0; y < r.y1; y++, row += stride)
+		for (x = 0; x < r.x1 - r.x0; x++)
+			row[x] = 0xff000000 | mix[0][row[x] & 255] |
+					mix[1][row[x] >> 8 & 255] |
+					mix[2][row[x] >> 16 & 255];
+	return html_paint_restore(p->ctx, below, &r, false);
+}
+
 /* exported function documented in html/redraw_group.h */
 bool html_group_paint(const struct html_group *g, html_group_painter paint,
 		void *pw)
@@ -1209,30 +1326,41 @@ bool html_group_paint(const struct html_group *g, html_group_painter paint,
 			style)) : NULL;
 	struct bitmap *before, *after;
 	struct picture picture = { 0, 0, NULL };
+	const struct picture *shown = NULL;
 	float *cover;
 	uint32_t *row, *from;
 	int stride, size;
-	bool ok = true;
+	bool ok = true, plain;
 
 	if (filter == NULL && (g->others == false || (mode == NULL &&
 			g->opacity >= 1 && g->below == NULL &&
 			css_computed_clip_path(style) == NULL &&
 			css_computed_mask_image(style) == NULL)))
 		return paint(pw, area);
+	if (filter == NULL && mode == NULL && g->below == NULL &&
+			g->matrix == NULL && css_computed_clip_path(style) ==
+			NULL && css_computed_mask_image(style) == NULL &&
+			is_plain(p))
+		return paint_plain(g, paint, pw);
 	before = html_group_keep(p->ctx, area);
 	if (before == NULL)
 		return paint(pw, area);
 	row = pixels(before, &stride);
 	cover = g->others ? find_cover(g) : NULL;
-	if ((filter != NULL || mode != NULL) && html_group_alone(p->ctx, area,
-			paint, pw, &picture)) {
-		if (g->below != NULL && mode == NULL)
+	plain = g->below == NULL || mode != NULL;
+	if (filter != NULL && plain)
+		shown = paint_filtered(p, filter, area, paint, pw, &picture);
+	else if ((filter != NULL || mode != NULL) && html_group_alone(p->ctx,
+			area, paint, pw, &picture))
+		shown = &picture;
+	if (shown != NULL) {
+		if (plain == false)
 			picture_put_above(&picture, g->below);
-		if (filter != NULL)
+		if (filter != NULL && plain == false)
 			apply_filters(p, filter, area, &picture, false);
 		if (g->below != NULL && mode != NULL)
 			put_over(g, g->below, cover, NULL, row, stride);
-		put_over(g, &picture, cover, mode, row, stride);
+		put_over(g, shown, cover, mode, row, stride);
 		free(picture.dot);
 		free(cover);
 		return html_paint_restore(p->ctx, before, area, false);

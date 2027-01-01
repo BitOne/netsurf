@@ -852,7 +852,7 @@ handlers.changed = (kind, target, node, old) => {
 				previousSibling, nextSibling }));
 		}
 		if (customWatch && node.nodeType === 1 && node.isConnected) {
-			for (const e of [node, ...allElements(node)]) {
+			for (const e of $.customs(node)) {
 				const d = $.data(e, true);
 				if (d && d.custom)
 					reactions.push([e, "connectedCallback"]);
@@ -879,7 +879,7 @@ handlers.changed = (kind, target, node, old) => {
 				previousSibling, nextSibling }));
 		}
 		if (customWatch && node.nodeType === 1 && node.isConnected) {
-			for (const e of [node, ...allElements(node)]) {
+			for (const e of $.customs(node)) {
 				const d = $.data(e, true);
 				if (d && d.custom)
 					reactions.push([e,
@@ -905,6 +905,7 @@ class BoxObserver {
 	#callback;
 	#last = new Map();
 	#make;
+	#moves = -1;
 	constructor(callback, make) {
 		this.#callback = callback;
 		this.#make = make;
@@ -912,6 +913,7 @@ class BoxObserver {
 	observe(target) {
 		if (!this.#last.has(target))
 			this.#last.set(target, null);
+		this.#moves = -1;
 		boxObservers.add(this);
 		planFrame();
 	}
@@ -921,7 +923,12 @@ class BoxObserver {
 		boxObservers.delete(this);
 	}
 	takeRecords() { return []; }
+	/** Look at the targets, unless nothing moved since the last time. */
 	static check(self) {
+		const moves = $.moves();
+		if (self.#moves === moves)
+			return;
+		self.#moves = moves;
 		const list = [];
 		for (const [target, before] of self.#last) {
 			const [key, entry] = self.#make(target);
@@ -1050,12 +1057,13 @@ class IntersectionObserver extends BoxObserver {
 	#look(target) {
 		const own = this.#root !== null && this.#root.nodeType === 1 ?
 			this.#root : null;
-		const drawn = $.rect(target) === null ? svgBounds(target) :
-			null;
-		const v = $.seen(drawn === null ? target :
-			outerDrawing(target), own, this.#scrollMargin.map(m =>
-			m.n), this.#scrollMargin.map(m => m.unit === "%"));
-		if (v[0] === 0 && !target.isConnected)
+		const sizes = this.#scrollMargin.map(m => m.n);
+		const shares = this.#scrollMargin.map(m => m.unit === "%");
+		let v = $.seen(target, own, sizes, shares);
+		const drawn = v[0] === 0 ? svgBounds(target) : null;
+		if (drawn !== null)
+			v = $.seen(outerDrawing(target), own, sizes, shares);
+		if (v[0] === 0 && !$.connected(target))
 			return [0, () => IntersectionObserver.#gone(target)];
 		const box = drawn === null ? v.slice(1, 5) : [drawn[0],
 			drawn[1], drawn[0] + drawn[2], drawn[1] + drawn[3]];
@@ -1075,7 +1083,7 @@ class IntersectionObserver extends BoxObserver {
 		const cut = [0, 1].map(i => Math.max(box[i], clip[i], view[i]))
 			.concat([2, 3].map(i => Math.min(box[i], clip[i],
 			view[i])));
-		const touches = v[0] === 2 && target.isConnected &&
+		const touches = v[0] === 2 && $.connected(target) &&
 			cut[0] <= cut[2] && cut[1] <= cut[3];
 		const area = (box[2] - box[0]) * (box[3] - box[1]);
 		const ratio = !touches ? 0 : area > 0 ? Math.min(1,

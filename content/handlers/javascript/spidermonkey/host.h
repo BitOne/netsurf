@@ -179,6 +179,13 @@ void host_flush(struct host_node *n);
  * scroll offsets, the part of the place that comes from a transform, and the margins.
  */
 bool host_rect(struct host_node *n, int out[24]);
+/** Get a number that stays the same while nothing on a page moves. */
+unsigned int host_moves(struct html_content *c);
+/** Tell if a node is in a document, also below a shadow root. */
+bool host_is_connected(struct host_node *n);
+/** Tell if an element is, or could become, a custom element. With a name only
+ * this kind of element counts. */
+bool host_may_be_custom(struct host_node *n, const char *name, size_t length);
 
 /**
  * Tell if content-visibility on an element above a node hides the node.
@@ -415,6 +422,9 @@ void host_set_visits(struct browser_window *bw, struct html_content *c,
 struct host_node *host_running_script(struct html_content *c);
 void host_no_script(struct host_node *n);
 
+/** Tell if a window is a frame in a page. */
+bool host_is_frame(struct browser_window *bw);
+
 /** Get the width of the scroll bar of a window in pixels of the page. */
 int host_bar_size(struct browser_window *bw);
 
@@ -448,6 +458,8 @@ void host_set_cookie(struct html_content *c, const char *s);
 /* Time and network */
 void host_schedule(int ms, void (*fn)(void *), void *pw);
 void host_log(const char *s);
+/** Get the folder for files that may be lost, or NULL if there is none. */
+const char *host_cache_folder(void);
 
 /** Receives the answer to a request, with status 0 for a failure. */
 typedef void (*host_answer)(void *pw, int status, const char *url,

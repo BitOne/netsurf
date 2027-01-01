@@ -37,9 +37,7 @@ class Node extends EventTarget {
 		return d.childNodes || (d.childNodes = liveList(NodeList,
 			() => $.children(this, false)));
 	}
-	get isConnected() {
-		return this.getRootNode({ composed: true }).nodeType === 9;
-	}
+	get isConnected() { return $.connected(this); }
 	get baseURI() { return documentOf(this).baseURI; }
 	hasChildNodes() { return this.firstChild !== null; }
 	getRootNode(options) {
@@ -1886,10 +1884,10 @@ function renderedText(e) {
 			if (/^(script|style|template|noscript)$/.test(name) ||
 					$.rect(n) === null)
 				continue;
-			const display = window.getComputedStyle(n).display;
-			const text = window.getComputedStyle(n)
-				.contentVisibility === "hidden" ? "" :
-				renderedText(n);
+			const style = window.getComputedStyle(n);
+			const display = style.display;
+			const text = style.contentVisibility === "hidden" ?
+				"" : renderedText(n);
 			out += /^(block|flex|grid|list-item|table)$/
 				.test(display) ? "\n" + text.trim() + "\n" :
 				display === "table-row" ? text + "\n" :
@@ -1993,26 +1991,10 @@ function upgrade(e) {
 		customCall(e, "connectedCallback");
 }
 
-/** Get the elements below a node, also those in shadow roots. */
-function allElements(root) {
-	const list = $.byTag(root, "*");
-	if (!shadowUsed)
-		return list;
-	const inside = e => {
-		const shadow = $.shadow(e);
-		return shadow === null ? [] : allElements(shadow);
-	};
-	return [...(root.nodeType === 1 ? inside(root) : []),
-		...[...list].flatMap(e => [e, ...inside(e)])];
-}
-
-/** Upgrade all elements of a tree. */
-function upgradeTree(root) {
-	if (root.nodeType === 1)
-		upgrade(root);
-	if (root.nodeType === 1 || root.nodeType === 9 || root.nodeType === 11)
-		for (const e of allElements(root))
-			upgrade(e);
+/** Upgrade all elements of a tree, or those with one name. */
+function upgradeTree(root, name) {
+	for (const e of $.customs(root, name))
+		upgrade(e);
 }
 
 /** Call a function of a custom element. */
@@ -2043,7 +2025,7 @@ class CustomElementRegistry {
 		customByClass.set(Class, definition);
 		customWatch = true;
 		updateWatch();
-		upgradeTree(document);
+		upgradeTree(document, name);
 		const waiting = customWaiting.get(name);
 		if (waiting) {
 			customWaiting.delete(name);

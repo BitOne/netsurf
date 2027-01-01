@@ -26,6 +26,7 @@ S_HTML := box_construct.c	\
 	redraw_border.c		\
 	redraw_layers.c		\
 	redraw_group.c		\
+	filter_cache.c		\
 	picture.c		\
 	filter.c		\
 	script.c		\
