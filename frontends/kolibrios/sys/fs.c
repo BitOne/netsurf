@@ -18,6 +18,7 @@ struct entry { u32 mode, size, offset, mtime, parent; u16 name_length, link_leng
 struct archive_header { u32 magic, count, index_size, data_offset; };
 
 static const char *archive_path;
+static char disk_folder[1024];
 static struct node *root, *cwd;
 static u32 next_inode = 1;
 
@@ -185,6 +186,40 @@ static u32 proc_text(struct node *n, char *out, u32 size) {
     return used;
 }
 
+static void disk_path(struct node *n, char *out) {
+    format(out, 1024, "%s/%s", disk_folder, n->name);
+}
+
+/* Calls kernel function 70 for a file of /cache. */
+static int disk_call(u32 function, struct node *n, u32 position, const void *buffer, u32 size) {
+    char path[1024];
+    disk_path(n, path);
+    return file_call(function, path, position, buffer, size);
+}
+
+/* Reads a part of a file that has no memory of its own. */
+static int node_read(struct node *n, u32 offset, void *buffer, u32 size) {
+    if (!n->disk) return archive_read(n->offset + offset, buffer, size);
+    return disk_call(0, n, offset, buffer, size) == (int)size ? 0 : -EIO;
+}
+
+/* Writes a part of a file of /cache. */
+static int disk_write(struct node *n, u32 offset, const void *buffer, u32 size) {
+    u8 *part = memory_has_file((u32)buffer, size) ? kmalloc(READ_PART) : 0;
+    u32 done = 0;
+    while (done < size) {
+        u32 length = part ? MIN(size - done, READ_PART) : size - done;
+        const void *from = (const u8 *)buffer + done;
+        if (part) from = memcpy(part, from, length);
+        if (disk_call(3, n, offset + done, from, length) != (int)length) break;
+        done += length;
+    }
+    if (part) kfree(part);
+    if (done && offset + done > n->size) n->size = offset + done;
+    n->mtime = seconds();
+    return done || !size ? (int)done : -ENOSPC;
+}
+
 int fs_read(struct node *n, u32 offset, void *buffer, u32 size) {
     if ((n->mode & S_IFMT) == S_IFDIR) return -EISDIR;
     if (n->device == DEV_NULL || n->device == DEV_SOUND) return 0;
@@ -198,13 +233,13 @@ int fs_read(struct node *n, u32 offset, void *buffer, u32 size) {
     size = MIN(size, n->size - offset);
     if (n->data) { memcpy(buffer, n->data + offset, size); return size; }
     if (!memory_has_file((u32)buffer, size)) {
-        int error = archive_read(n->offset + offset, buffer, size);
+        int error = node_read(n, offset, buffer, size);
         return error ? error : (int)size;
     }
     u8 *part = kmalloc(READ_PART);
     for (u32 done = 0; done < size; done += READ_PART) {
         u32 length = MIN(size - done, READ_PART);
-        int error = archive_read(n->offset + offset + done, part, length);
+        int error = node_read(n, offset + done, part, length);
         if (error) { kfree(part); return error; }
         memcpy((u8 *)buffer + done, part, length);
     }
@@ -214,6 +249,7 @@ int fs_read(struct node *n, u32 offset, void *buffer, u32 size) {
 
 /* Gives the file its own memory with at least the wanted capacity. */
 int fs_make_writable(struct node *n, u32 capacity) {
+    if (n->disk) return -EINVAL;
     if (n->data && capacity <= n->capacity) return 0;
     capacity = MAX(capacity, n->size);
     if (n->data) capacity = MAX(capacity, n->capacity * 2);
@@ -238,6 +274,7 @@ int fs_make_writable(struct node *n, u32 capacity) {
 }
 
 int fs_write(struct node *n, u32 offset, const void *buffer, u32 size) {
+    if (n->disk) return disk_write(n, offset, buffer, size);
     changes++;
     if (n->device) return n->device == DEV_FULL ? -ENOSPC : (int)size;
     int error = fs_make_writable(n, MAX(offset + size, n->size));
@@ -249,6 +286,12 @@ int fs_write(struct node *n, u32 offset, const void *buffer, u32 size) {
 }
 
 int fs_resize(struct node *n, u32 size) {
+    if (n->disk) {
+        if (disk_call(size ? 4 : 2, n, size, 0, 0) < 0) return -EIO;
+        n->size = size;
+        n->mtime = seconds();
+        return 0;
+    }
     changes++;
     int error = fs_make_writable(n, size);
     if (error) return error;
@@ -329,6 +372,35 @@ void fs_init(const char *path) {
     debug(NAME ": %u files, %s", h.count, text);
 }
 
+/* Shows the folder "cache" next to the program as /cache. Its files are on the disk and take no memory. */
+void fs_disk_init(const char *folder) {
+    static u8 block[32 + 32 * 304];
+    u32 count = 0;
+    format(disk_folder, sizeof disk_folder, "%scache", folder);
+    file_call(9, disk_folder, 0, 0, 0);
+    for (u32 first = 0;; first += 32) {
+        struct { u32 function, first, flags, count; void *to; char zero; const char *path; }
+            __attribute__((packed)) q = {1, first, 0, 32, block, 0, disk_folder};
+        u32 got = (u32)&q;
+        u32 status = kos_ebx(70, &got, 0, 0, 0, 0);
+        if (status && status != 6) return;
+        struct node *root_folder = fs_make("/cache", S_IFDIR | 0700, 0);
+        root_folder->disk = 1;
+        for (u32 i = 0; i < got && i < 32; i++) {
+            u8 *e = block + 32 + i * 304;
+            if (e[0] & 0x18) continue;
+            struct node *n = fs_new(root_folder, (char *)e + 40, S_IFREG | 0600);
+            n->refs = 1;
+            n->disk = 1;
+            n->size = *(u32 *)(e + 32);
+            n->mtime = date_seconds(*(u16 *)(e + 30), e[29], e[28]) + e[26] * 3600 + e[25] * 60 + e[24];
+            count++;
+        }
+        if (got < 32) break;
+    }
+    debug(NAME ": %u files in %s\n", count, disk_folder);
+}
+
 static void fill_stat64(struct node *n, struct file *f, u32 *s) {
     memset(s, 0, 96);
     u32 mode = n ? n->mode : S_IFSOCK | 0777;
@@ -359,6 +431,8 @@ static void fill_statx(struct node *n, struct file *f, u32 *s) {
     s[35] = 1;
 }
 
+static void detach(struct node *n);
+
 static int do_open(int dirfd, const char *path, int flags, u32 mode) {
     char name[256];
     struct node *found = 0, *n;
@@ -370,6 +444,15 @@ static int do_open(int dirfd, const char *path, int flags, u32 mode) {
         if (!found && (!parent || error != -ENOENT)) return error;
         n = found ? found : fs_new(parent, name, S_IFREG | (mode & 0777));
         if (!found) n->refs = 1;
+        if (!found && parent->disk) {
+            n->disk = 1;
+            if (fs_resize(n, 0)) {
+                detach(n);
+                n->unlinked = 1;
+                node_unref(n);
+                return -ENOSPC;
+            }
+        }
     } else {
         n = fs_at(dirfd, path, !(flags & O_NOFOLLOW), &error);
         if (!n) return error;
@@ -403,7 +486,8 @@ static int do_unlink(int dirfd, const char *path, int folder) {
     if (!folder && is_folder) return -EISDIR;
     if (n->child) return -ENOTEMPTY;
     if (!n->parent) return -EACCES;
-    changes++;
+    if (n->disk && (is_folder || disk_call(8, n, 0, 0, 0) < 0)) return -EACCES;
+    if (!n->disk) changes++;
     detach(n);
     n->unlinked = 1;
     node_unref(n);
@@ -418,6 +502,7 @@ static int do_rename(int from_fd, const char *from, int to_fd, const char *to) {
     struct node *parent = fs_parent(to_fd, to, 0, name, &found, &error);
     if (!parent) return error;
     if (found == n) return 0;
+    if (n->disk || parent->disk) return -EXDEV;
     if (found) {
         if (found->child) return -ENOTEMPTY;
         detach(found);
@@ -442,6 +527,7 @@ static int do_create(int dirfd, const char *path, u32 mode, const char *link) {
     struct node *parent = fs_parent(dirfd, path, 0, name, &found, &error);
     if (found) return -EEXIST;
     if (!parent || error != -ENOENT) return error;
+    if (parent->disk) return -EACCES;
     struct node *n = fs_new(parent, name, mode);
     n->refs = 1;
     if (link) {

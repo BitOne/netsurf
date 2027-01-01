@@ -668,7 +668,7 @@ static int map_file(struct file *f, u32 hint, u32 size, u32 flags, u32 offset) {
     u32 address = memory_map(hint, size, flags & 16);
     if (!address) return -ENOMEM;
     if (n->device) return address;
-    if (LAZY_MAPS && !n->data && size > LAZY_SIZE) {
+    if (LAZY_MAPS && !n->data && !n->disk && size > LAZY_SIZE) {
         memory_attach(address, size, n->offset + offset, n->offset + n->size);
         return address;
     }

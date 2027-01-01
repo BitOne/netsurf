@@ -182,7 +182,7 @@ static u64 read_tsc(void) {
 static u32 from_bcd(u32 v) { return (v >> 4 & 15) * 10 + (v & 15); }
 
 /* Converts a civil date to seconds since 1970. */
-static u32 date_seconds(u32 year, u32 month, u32 day) {
+u32 date_seconds(u32 year, u32 month, u32 day) {
     static const u16 before[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273,
                                  304, 334};
     u32 days = (year - 1970) * 365 + (year - 1969) / 4 + before[month - 1] + day - 1;

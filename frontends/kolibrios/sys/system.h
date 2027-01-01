@@ -75,7 +75,7 @@ struct node {
     u32 capacity;
     struct node *parent, *child, *sibling;
     char *link;
-    int refs, maps, unlinked, device;
+    int refs, maps, unlinked, device, disk;
 };
 
 enum { DEV_NULL = 1, DEV_ZERO, DEV_RANDOM, DEV_FULL, DEV_SOUND, DEV_MAPS, DEV_STATUS };
@@ -168,6 +168,7 @@ void unlock(struct lock *l);
 void yield(void);
 u64 now(void);
 u64 wall_clock(void);
+u32 date_seconds(u32 year, u32 month, u32 day);
 void time_init(void);
 
 void memory_init(void);
@@ -209,6 +210,7 @@ void random_init(void);
 void random_fill(u8 *to, u32 size);
 
 void fs_init(const char *archive);
+void fs_disk_init(const char *folder);
 struct node *fs_find(const char *path, int follow, int *error);
 struct node *fs_at(int dirfd, const char *path, int follow, int *error);
 int fs_read(struct node *n, u32 offset, void *buffer, u32 size);
@@ -221,6 +223,7 @@ void node_ref(struct node *n);
 void node_unref(struct node *n);
 struct node *fs_make(const char *path, u32 mode, int device);
 u32 fs_changes(void);
+int file_call(u32 function, const char *path, u32 position, const void *buffer, u32 size);
 void store_init(const char *folder);
 void store_save(void);
 void fs_link(const char *path, const char *target);

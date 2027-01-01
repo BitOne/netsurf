@@ -23,6 +23,9 @@ LANG=en_US.UTF-8
 PATH=/
 /netsurf
 --enable_javascript=1
+--disc_cache_path=/cache
+--disc_cache_size=134217728
+--memory_cache_size=67108864
 -f
 kolibri
 -w

@@ -109,6 +109,7 @@ void main(void) {
     format(folder, sizeof folder, "%s", archive);
     folder[length] = 0;
     store_init(folder);
+    fs_disk_init(folder);
     net_init();
     lock(&big_lock);
     for (int i = 0; i < 3; i++) fd_install(file_new(F_DUMMY, O_RDWR), i, 0);

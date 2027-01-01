@@ -25,7 +25,8 @@ static u32 checksum(const u32 *data, u32 size) {
     return sum;
 }
 
-static int file_call(u32 function, const char *path, u32 position, const void *buffer, u32 size) {
+/* Calls kernel function 70. Returns the count of bytes or a negative status. */
+int file_call(u32 function, const char *path, u32 position, const void *buffer, u32 size) {
     struct request q = {function, position, 0, size, buffer, 0, path};
     u32 got = (u32)&q;
     u32 status = kos_ebx(70, &got, 0, 0, 0, 0);
