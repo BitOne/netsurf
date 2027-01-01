@@ -1666,6 +1666,16 @@ static bool moves(JSContext *cx, unsigned argc, JS::Value *vp)
 	return true;
 }
 
+/** Tell if the page is an app that comes with the browser. */
+static bool is_app(JSContext *cx, unsigned argc, JS::Value *vp)
+{
+	CallArgs args = JS::CallArgsFromVp(argc, vp);
+	jsthread *t = current(cx);
+
+	args.rval().setBoolean(!t->closed && host_is_app(t->content));
+	return true;
+}
+
 /** Begin or end to look at boxes without new layouts. Tells if the last layout
  * is out of date. */
 static bool observe_boxes(JSContext *cx, unsigned argc, JS::Value *vp)
@@ -3124,6 +3134,7 @@ static const JSFunctionSpec services[] = {
 	JS_FN("parts", parts, 1, 0),
 	JS_FN("checkValue", check_value, 2, 0),
 	JS_FN("version", get_version, 0, 0),
+	JS_FN("isApp", is_app, 0, 0),
 	JS_FN("wake", wake, 1, 0),
 	JS_FN("watch", watch, 1, 0),
 	JS_FN("windowParent", window_parent, 1, 0),

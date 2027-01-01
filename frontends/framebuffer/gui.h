@@ -57,6 +57,7 @@ struct gui_window {
 
 	/** The page does not let the user scroll it up or down */
 	bool still_y;
+	bool app; /**< the page is an app, it has no toolbar */
 
 	int throbber_index;
 

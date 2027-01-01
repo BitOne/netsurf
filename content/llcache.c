@@ -52,8 +52,12 @@
 #include "desktop/gui_internal.h"
 
 #include "content/fetch.h"
+#include "content/fetchers/resource.h"
 #include "content/backing_store.h"
 #include "content/urldb.h"
+
+/** Apps that come with the browser give this as their address to sites */
+#define APP_REFERER "https://org.kolibrios.netsurf/"
 
 /**
  * State of a low-level cache object fetch.
@@ -833,6 +837,11 @@ static nserror get_referer_header(nsurl *url, nsurl *referer, char **header_out)
 	/* Determine whether to send the Referer header */
 	if (!nsoption_bool(send_referer)) {
 		return NSERROR_INVALID;
+	}
+
+	if (fetch_resource_is_app(referer)) {
+		*header_out = strdup("Referer: " APP_REFERER);
+		return *header_out == NULL ? NSERROR_NOMEM : NSERROR_OK;
 	}
 
 	scheme = nsurl_get_component(url, NSURL_SCHEME);

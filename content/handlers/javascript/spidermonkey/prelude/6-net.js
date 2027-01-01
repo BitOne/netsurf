@@ -546,7 +546,7 @@ function readable(url, headers) {
 	if (/^(data|blob):/.test(url))
 		return true;
 	const own = window.location.origin;
-	if (new URL(url).origin === own)
+	if ($.isApp() || new URL(url).origin === own)
 		return true;
 	const allowed = headers.get("access-control-allow-origin");
 	return allowed === "*" || allowed === own;
@@ -674,6 +674,8 @@ delete Body.raw;
 
 /** Set the headers that tell a server which page sends a request. */
 function nameSender(method, url, headers) {
+	if ($.isApp())
+		return;
 	const page = window.location, there = new URL(url);
 	const own = there.origin === page.origin;
 	if (!own || !/^(GET|HEAD)$/.test(method))

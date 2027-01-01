@@ -31,6 +31,12 @@
 #ifndef NETSURF_CONTENT_FETCHERS_FETCH_RESOURCE_H
 #define NETSURF_CONTENT_FETCHERS_FETCH_RESOURCE_H
 
+#include <stdbool.h>
+
+#include "utils/errors.h"
+
+struct nsurl;
+
 /**
  * Register the resource scheme.
  * 
@@ -39,5 +45,14 @@
  * \return NSERROR_OK on successful registration or error code on failure.
  */
 nserror fetch_resource_register(void);
+
+/**
+ * Tell if an address is that of an app, a page that comes with the browser and
+ * shows a web site in its own way.
+ *
+ * The scripts of these pages can read what other sites send. They have to treat
+ * it as text only.
+ */
+bool fetch_resource_is_app(const struct nsurl *url);
 
 #endif

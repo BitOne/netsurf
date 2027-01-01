@@ -56,6 +56,7 @@ static const char *fetch_resource_paths[] = {
 	"credits.html",
 	"licence.html",
 	"welcome.html",
+	"youtube.html",
 	"favicon.ico",
 	"default.ico",
 	"netsurf.png",
@@ -67,6 +68,9 @@ static const char *fetch_resource_paths[] = {
 	"icons/hotlist-rmv.png",
 	"icons/search.png"
 };
+
+/** The paths that are apps */
+static const char *app_paths[] = { "youtube.html" };
 
 /**
  * map of resource scheme paths to redirect urls
@@ -491,4 +495,23 @@ nserror fetch_resource_register(void)
 	};
 
 	return fetcher_add(scheme, &fetcher_ops);
+}
+
+/* exported function documented in content/fetchers/resource.h */
+bool fetch_resource_is_app(const struct nsurl *url)
+{
+	const struct fetch_resource_map_entry *e;
+	unsigned int i, j;
+
+	for (i = 0; i < fetch_resource_path_count; i++) {
+		e = &fetch_resource_map[i];
+		if (e->data != NULL || nsurl_compare(url, e->redirect_url,
+				NSURL_COMPLETE) == false)
+			continue;
+		for (j = 0; j < NOF_ELEMENTS(app_paths); j++)
+			if (strcmp(lwc_string_data(e->path),
+					app_paths[j]) == 0)
+				return true;
+	}
+	return false;
 }

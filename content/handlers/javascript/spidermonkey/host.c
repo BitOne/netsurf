@@ -39,6 +39,7 @@
 #include "netsurf/window.h"
 #include "content/content_protected.h"
 #include "content/fetch.h"
+#include "content/fetchers/resource.h"
 #include "content/adblock.h"
 #include "content/hlcache.h"
 #include "content/urldb.h"
@@ -1076,6 +1077,12 @@ double host_moves(html_content *c)
 	c->seen_x = x;
 	c->seen_y = y;
 	return html_move_count();
+}
+
+bool host_is_app(html_content *c)
+{
+	return c != NULL && (c->bw == NULL || c->bw->parent == NULL) &&
+			fetch_resource_is_app(content_get_url(&c->base));
 }
 
 bool host_observe(html_content *c, bool on)

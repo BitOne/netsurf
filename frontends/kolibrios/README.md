@@ -138,6 +138,23 @@ When it is on, the browser:
 
 A site without a mobile version looks the same with or without it.
 
+## YouTube
+
+The address `resource:youtube.html` opens a small page that replaces the YouTube
+site on slow computers. It shows a search box and the results. A click plays the
+video in the embedded player of YouTube. The page has no toolbar, so it looks
+like a program of its own. To get an icon on the desktop, add an entry to
+`SETTINGS/ICON.INI` with the path of `NETSURF` and this address as `param`.
+
+- The owner of a video can forbid the embedded player. The page then says so, and
+  "Full page" opens the video on the YouTube site.
+- There is no account, and no comments.
+- The page reads the data that YouTube sends to its own site. It can stop working
+  when YouTube changes that.
+
+Only pages that come with the browser can read other sites like this. They are
+listed in `content/fetchers/resource.c`, and they lose this right inside a frame.
+
 ## Size of pages
 
 Click the "A" in the toolbar to change the size of pages. There are three steps:

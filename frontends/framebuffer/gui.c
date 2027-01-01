@@ -46,6 +46,7 @@
 #include "netsurf/cookie_db.h"
 #include "content/backing_store.h"
 #include "content/fetch.h"
+#include "content/fetchers/resource.h"
 #include "content/quiet.h"
 #include "content/adblock.h"
 
@@ -2264,8 +2265,8 @@ create_normal_browser_window(struct gui_window *gw, int furniture_width)
  * Give the parts of a window their places.
  *
  * On the full screen there is only the page with its vertical scrollbar, and
- * the toolbar while it is shown. A page that can not be scrolled gets the
- * place of the vertical scrollbar.
+ * the toolbar while it is shown. Apps have no toolbar either. A page that can
+ * not be scrolled gets the place of the vertical scrollbar.
  */
 static void
 place_window_parts(struct gui_window *gw, int furniture_width)
@@ -2273,6 +2274,7 @@ place_window_parts(struct gui_window *gw, int furniture_width)
 	int width, height;
 	int statusbar_width;
 	int toolbar_height = fbtk_get_height(gw->toolbar);
+	bool bare = fullscreen || gw->app;
 
 	/* Resize the main window widget */
 	fbtk_set_pos_and_size(gw->window, 0, 0, 0, 0);
@@ -2293,11 +2295,11 @@ place_window_parts(struct gui_window *gw, int furniture_width)
 	fbtk_set_pos_and_size(gw->bottom_right,
 			width - furniture_width, height - furniture_width,
 			furniture_width, furniture_width);
-	fbtk_set_mapping(gw->toolbar, !fullscreen || toolbar_shown);
-	fbtk_set_mapping(gw->status, !fullscreen);
-	fbtk_map_hscroll(gw->hscroll, !fullscreen);
-	fbtk_set_mapping(gw->bottom_right, !fullscreen);
-	if (fullscreen && !toolbar_shown)
+	fbtk_set_mapping(gw->toolbar, !bare || toolbar_shown);
+	fbtk_set_mapping(gw->status, !bare);
+	fbtk_map_hscroll(gw->hscroll, !bare);
+	fbtk_set_mapping(gw->bottom_right, !bare);
+	if (bare && !toolbar_shown)
 		toolbar_height = 0;
 	if (gw->load_bar != NULL) {
 		fbtk_set_pos_and_size(gw->load_bar, 0, toolbar_height, 0,
@@ -2305,7 +2307,7 @@ place_window_parts(struct gui_window *gw, int furniture_width)
 		toolbar_height += LOAD_BAR_HEIGHT;
 	}
 	height -= toolbar_height;
-	if (!fullscreen)
+	if (!bare)
 		height -= furniture_width;
 	fbtk_reposition_vscroll(gw->vscroll,
 			width - furniture_width,
@@ -2584,8 +2586,15 @@ gui_window_set_pointer(struct gui_window *g, gui_pointer_shape shape)
 static nserror
 gui_window_set_url(struct gui_window *g, nsurl *url)
 {
+	bool app = fetch_resource_is_app(url);
+
 	fbtk_set_text(g->url, nsurl_access(url));
 	fb_update_back_forward(g);
+	if (app != g->app) {
+		g->app = app;
+		place_window_parts(g, nsoption_int(fb_furniture_size));
+		browser_window_schedule_reformat(g->bw);
+	}
 	return NSERROR_OK;
 }
 

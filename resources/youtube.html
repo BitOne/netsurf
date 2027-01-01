@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>YouTube</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px sans-serif; background: #fff; color: #0f0f0f; }
+a { color: inherit; text-decoration: none; }
+form { display: flex; padding: 6px 10px; background: #f2f2f2; border-bottom: 1px solid #ccc; }
+form b { color: #c00; font-size: 18px; line-height: 30px; margin-right: 12px; }
+input { flex: 1; height: 30px; font-size: 16px; padding: 0 8px; border: 1px solid #999; }
+button, .full { height: 30px; line-height: 28px; margin-left: 8px; padding: 0 12px; font-size: 14px; border: 1px solid #999; background: #fff; }
+#note { padding: 8px 12px; color: #606060; }
+#note:empty, [hidden] { display: none !important; }
+#list { padding: 0 12px; }
+.video { display: flex; padding: 6px 0; cursor: pointer; }
+.picture { position: relative; flex: none; width: 200px; height: 112px; margin-right: 12px; background: #ddd; }
+.picture img { width: 200px; height: 112px; object-fit: cover; }
+.picture span { position: absolute; right: 4px; bottom: 4px; padding: 1px 4px; background: #000; color: #fff; font-size: 12px; }
+.video h3 { margin: 0 0 4px; font-size: 16px; font-weight: normal; }
+.video p { margin: 2px 0; font-size: 12px; color: #606060; }
+#more { display: block; margin: 8px auto 16px; }
+#player { background: #000; color: #fff; }
+#player iframe { display: block; width: 640px; height: 360px; margin: 0 auto; border: 0; }
+#player.large iframe { width: 100%; height: calc(100vh - 42px); }
+#bar { display: flex; height: 42px; align-items: center; padding: 0 10px; background: #222; }
+#bar h2 { flex: 1; margin: 0; font-size: 14px; font-weight: normal; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#bar button, #bar .full { background: #444; color: #fff; }
+</style>
+</head>
+<body>
+<div id="player" hidden>
+<div id="bar"><h2></h2><button id="size"></button><a class="full"></a><button id="close"></button></div>
+</div>
+<form><b>YouTube</b><input id="words" autofocus><button id="search"></button></form>
+<div id="note"></div>
+<div id="list"></div>
+<button id="more" hidden></button>
+<script>
+"use strict";
+const SITE = "https://www.youtube.com";
+const TEXTS = {
+	en: { search: "Search", more: "More results", close: "Close", full: "Full page", size: "Size",
+		loading: "Searching...", none: "No video found.", failed: "YouTube did not answer as expected. Try the full page.",
+		locked: "The owner of this video only allows it on the full page of YouTube." },
+	fr: { search: "Chercher", more: "Plus de résultats", close: "Fermer", full: "Page complète", size: "Taille",
+		loading: "Recherche en cours...", none: "Aucune vidéo trouvée.", failed: "YouTube n'a pas répondu comme prévu. Essayez la page complète.",
+		locked: "L'auteur de cette vidéo ne l'autorise que sur la page complète de YouTube." }
+};
+const say = TEXTS[navigator.language.slice(0, 2)] || TEXTS.en;
+const at = id => document.getElementById(id);
+const state = { words: "", video: "", serial: 0, next: null, version: "2.20250101.00.00" };
+
+/** Get the text of one of the forms that YouTube uses. */
+function textOf(t) {
+	if (!t)
+		return "";
+	return t.simpleText || t.content || (t.runs || []).map(r => r.text).join("");
+}
+
+/** Describe a video of the older kind. */
+function fromRenderer(v) {
+	return { id: v.videoId, title: textOf(v.title), length: textOf(v.lengthText),
+		lines: [v.ownerText, v.viewCountText, v.publishedTimeText].map(textOf) };
+}
+
+/** Describe a video of the newer kind, or return null. */
+function fromLockup(v) {
+	const about = v.metadata && v.metadata.lockupMetadataViewModel;
+	if (v.contentType !== "LOCKUP_CONTENT_TYPE_VIDEO" || !about)
+		return null;
+	const more = about.metadata && about.metadata.contentMetadataViewModel;
+	return { id: v.contentId, title: textOf(about.title), length: "", lines: ((more && more.metadataRows) || []).map(r =>
+		(r.metadataParts || []).map(p => textOf(p.text)).join(" - ")) };
+}
+
+/** Find the videos in an answer, and the key for more of them. */
+function collect(data) {
+	const videos = [];
+	let next = null;
+	const walk = o => {
+		if (!o || typeof o !== "object")
+			return;
+		if (o.videoRenderer) {
+			videos.push(fromRenderer(o.videoRenderer));
+			return;
+		}
+		if (o.lockupViewModel) {
+			const v = fromLockup(o.lockupViewModel);
+			if (v)
+				videos.push(v);
+			return;
+		}
+		if (o.continuationCommand && o.continuationCommand.token)
+			next = o.continuationCommand.token;
+		for (const k in o)
+			walk(o[k]);
+	};
+	walk(data.contents || data.onResponseReceivedCommands);
+	return { videos: videos.filter(v => /^[\w-]{11}$/.test(v.id)), next };
+}
+
+/** Get the data that a page of YouTube holds. */
+function dataIn(page) {
+	const mark = "var ytInitialData = ", from = page.indexOf(mark);
+	const version = /"INNERTUBE_CLIENT_VERSION":"([\d.]+)"/.exec(page);
+	if (version)
+		state.version = version[1];
+	if (from < 0)
+		return null;
+	return JSON.parse(page.slice(from + mark.length, page.indexOf(";</" + "script>", from)));
+}
+
+/** Make an element with a text. */
+function make(tag, text, parent, kind) {
+	const e = document.createElement(tag);
+	if (text)
+		e.textContent = text;
+	if (kind)
+		e.className = kind;
+	parent.append(e);
+	return e;
+}
+
+/** Show videos below those that are there. */
+function show({ videos, next }) {
+	const part = document.createDocumentFragment();
+	for (const v of videos) {
+		const a = make("a", "", part, "video"), picture = make("div", "", a, "picture"), text = make("div", "", a);
+		a.href = "#" + new URLSearchParams({ q: state.words, v: v.id, t: v.title });
+		make("img", "", picture).src = "https://i.ytimg.com/vi/" + v.id + "/mqdefault.jpg";
+		if (v.length)
+			make("span", v.length, picture);
+		make("h3", v.title, text);
+		for (const line of v.lines)
+			if (line)
+				make("p", line, text);
+	}
+	at("list").append(part);
+	state.next = next;
+	at("more").hidden = !next;
+}
+
+/** Ask the search service of YouTube. */
+async function ask(question) {
+	const client = { clientName: "WEB", clientVersion: state.version, hl: navigator.language };
+	const answer = await fetch(SITE + "/youtubei/v1/search?prettyPrint=false", { method: "POST",
+		headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...question, context: { client } }) });
+	return collect(await answer.json());
+}
+
+/** Get the first results. The page for browsers has them too, it is larger. */
+async function first(words) {
+	try {
+		const found = await ask({ query: words });
+		if (found.videos.length > 0)
+			return found;
+	} catch (e) {
+		console.log("YouTube: " + e);
+	}
+	const answer = await fetch(SITE + "/results?" + new URLSearchParams({ search_query: words }),
+		{ headers: { "User-Agent": "Mozilla/5.0 (X11; Linux i686) NetSurf/3.12" } });
+	const data = dataIn(await answer.text());
+	if (!data)
+		throw new Error("no data, " + answer.status);
+	return collect(data);
+}
+
+/** Search for words. */
+async function search(words) {
+	const serial = ++state.serial;
+	state.words = at("words").value = words;
+	at("list").textContent = "";
+	at("more").hidden = true;
+	at("note").textContent = words ? say.loading : "";
+	if (!words)
+		return;
+	try {
+		const found = await first(words);
+		if (serial !== state.serial)
+			return;
+		at("note").textContent = found.videos.length > 0 ? "" : say.none;
+		show(found);
+	} catch (e) {
+		console.log("YouTube: " + e);
+		if (serial === state.serial)
+			at("note").textContent = say.failed;
+	}
+}
+
+/** Get the next part of the results. */
+async function more() {
+	const serial = state.serial;
+	at("more").hidden = true;
+	try {
+		const found = await ask({ continuation: state.next });
+		if (serial === state.serial)
+			show(found);
+	} catch (e) {
+		console.log("YouTube: " + e);
+	}
+}
+
+/** Play a video, or stop when there is none. */
+async function play(id, title) {
+	const box = at("player"), old = box.querySelector("iframe");
+	state.video = id;
+	if (old)
+		old.remove();
+	box.hidden = !id;
+	if (!id)
+		return;
+	box.querySelector("h2").textContent = title;
+	box.querySelector(".full").href = SITE + "/watch?v=" + id;
+	const frame = document.createElement("iframe");
+	frame.allow = "autoplay";
+	frame.src = SITE + "/embed/" + id + "?autoplay=1";
+	box.prepend(frame);
+	scrollTo(0, 0);
+	const answer = await fetch(SITE + "/oembed?format=json&url=" + encodeURIComponent(SITE + "/watch?v=" + id)).catch(() => null);
+	if (state.video === id && answer && (answer.status === 401 || answer.status === 403)) {
+		frame.remove();
+		box.querySelector("h2").textContent = say.locked;
+	}
+}
+
+/** Show what the address of the page asks for. */
+function follow() {
+	const asked = new URLSearchParams(location.hash.slice(1));
+	const words = asked.get("q") || "", id = asked.get("v") || "";
+	if (words !== state.words)
+		search(words);
+	const good = /^[\w-]{11}$/.test(id) ? id : "";
+	if (good !== state.video)
+		play(good, asked.get("t") || "");
+}
+
+for (const id of ["search", "more", "close", "size"])
+	at(id).textContent = say[id];
+document.querySelector(".full").textContent = say.full;
+document.querySelector("form").onsubmit = e => {
+	e.preventDefault();
+	location.hash = new URLSearchParams({ q: at("words").value.trim() });
+};
+at("more").onclick = more;
+at("size").onclick = () => at("player").classList.toggle("large");
+at("close").onclick = () => { location.hash = new URLSearchParams({ q: state.words }); };
+addEventListener("hashchange", follow);
+follow();
+</script>
+</body>
+</html>

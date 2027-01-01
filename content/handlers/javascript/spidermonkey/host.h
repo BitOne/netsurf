@@ -184,6 +184,8 @@ bool host_rect(struct host_node *n, int out[24]);
  * an update is planned and the last one was seen already.
  */
 double host_moves(struct html_content *c);
+/** Tell if a page is an app that comes with the browser. */
+bool host_is_app(struct html_content *c);
 /** Keep the boxes as they are while observers look at them, or stop that.
  * Returns true if the boxes are not up to date. */
 bool host_observe(struct html_content *c, bool on);
