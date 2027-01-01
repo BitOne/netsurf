@@ -105,6 +105,8 @@ FB_IMAGE_full_image := icons/full.png
 FB_IMAGE_full_image_g := icons/full_g.png
 FB_IMAGE_phone_image := icons/phone.png
 FB_IMAGE_phone_image_g := icons/phone_g.png
+FB_IMAGE_cookie_image := icons/cookie.png
+FB_IMAGE_cookie_image_g := icons/cookie_g.png
 
 FB_IMAGE_left_arrow_g := icons/back_g.png
 FB_IMAGE_right_arrow_g := icons/forward_g.png

@@ -295,6 +295,9 @@ static struct search_node *search_trees[NUM_SEARCH_TREES] = {
 /** loaded cookie file version */
 static int loaded_cookie_file_version;
 
+/** number of changes to cookies since the start */
+static unsigned int cookie_changes;
+
 /** Minimum URL database file version */
 #define MIN_URL_FILE_VERSION 106
 /** Current URL database file version */
@@ -2266,6 +2269,8 @@ urldb_insert_cookie(struct cookie_internal_data *c,
 
 	assert(c);
 
+	cookie_changes++;
+
 	if (c->domain[0] == '.') {
 		h = urldb_search_find(
 			urldb_get_search_tree(&(c->domain[1])),
@@ -2744,6 +2749,7 @@ urldb_delete_cookie_paths(const char *domain,
 				}
 
 				urldb_free_cookie(c);
+				cookie_changes++;
 
 				return;
 			}
@@ -4410,6 +4416,13 @@ void urldb_delete_cookie(const char *domain, const char *path,
 			 const char *name)
 {
 	urldb_delete_cookie_hosts(domain, path, name, &db_root);
+}
+
+
+/* exported interface documented in netsurf/cookie_db.h */
+unsigned int urldb_cookie_changes(void)
+{
+	return cookie_changes;
 }
 
 

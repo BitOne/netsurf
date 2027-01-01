@@ -62,7 +62,7 @@
 #include "framebuffer/corewindow.h"
 
 
-#define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsruzmaxtc"
+#define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsruzmakxtc"
 
 fbtk_widget_t *fbtk;
 
@@ -723,11 +723,14 @@ static void framebuffer_run(void)
 	}
 }
 
+static void fb_save_cookies(void);
+
 static void gui_quit(void)
 {
 	NSLOG(netsurf, INFO, "gui_quit");
 
 	urldb_save_cookies(nsoption_charp(cookie_jar));
+	fb_save_cookies();
 
 	framebuffer_finalise();
 }
@@ -1242,33 +1245,97 @@ static void fb_load_blocking(void)
 	}
 }
 
-/** Get the name of the file with the choices of the user. */
-static bool fb_choices_path(char *path, size_t size)
+/** Get the name of a file in the profile of the user. */
+static bool fb_profile_path(const char *file, char *path, size_t size)
 {
 	const char *home = getenv("HOME");
 
-	return home != NULL && snprintf(path, size, "%s/profile/Choices",
-			home) < (int) size;
+	return home != NULL && snprintf(path, size, "%s/profile/%s",
+			home, file) < (int) size;
+}
+
+/** Make the folder of the profile. */
+static void fb_make_profile(void)
+{
+	char path[1024];
+
+	if (fb_profile_path("", path, sizeof(path)))
+		mkdir(path, 0700);
+}
+
+/** Wait between two looks at the cookies, in milliseconds */
+#define COOKIES_TIME 30000
+
+/** The count of changes when the cookies were saved */
+static unsigned int cookies_saved;
+
+/** Save the cookies when they changed and the user wants to keep them. */
+static void fb_save_cookies(void)
+{
+	char path[1024], new_path[1024];
+	mode_t mask;
+
+	if (nsoption_bool(keep_cookies) == false ||
+	    urldb_cookie_changes() == cookies_saved ||
+	    fb_profile_path("Cookies", path, sizeof(path)) == false ||
+	    fb_profile_path("Cookies.new", new_path,
+			sizeof(new_path)) == false)
+		return;
+	fb_make_profile();
+	mask = umask(077);
+	if (urldb_save_cookies(new_path) == NSERROR_OK &&
+	    rename(new_path, path) == 0)
+		cookies_saved = urldb_cookie_changes();
+	umask(mask);
+	sync();
+}
+
+/** Save the cookies from time to time. */
+static void fb_cookies_timer(void *pw)
+{
+	fb_save_cookies();
+	framebuffer_schedule(COOKIES_TIME, fb_cookies_timer, NULL);
+}
+
+/** Load the cookies of the last visit when the user wants to keep them. */
+static void fb_load_cookies(void)
+{
+	char path[1024];
+
+	if (nsoption_bool(keep_cookies) &&
+	    fb_profile_path("Cookies", path, sizeof(path)))
+		urldb_load_cookies(path);
+	cookies_saved = urldb_cookie_changes();
+	framebuffer_schedule(COOKIES_TIME, fb_cookies_timer, NULL);
+}
+
+/** Delete the saved cookies. */
+static void fb_forget_cookies(void)
+{
+	char path[1024];
+
+	if (fb_profile_path("Cookies", path, sizeof(path)))
+		unlink(path);
+	sync();
 }
 
 /** Save the choices of the buttons in the toolbar, also on the disk. */
 static void fb_save_choices(void)
 {
-	char path[1024], *name;
+	char path[1024];
 	FILE *f;
 
-	if (fb_choices_path(path, sizeof(path)) == false)
+	if (fb_profile_path("Choices", path, sizeof(path)) == false)
 		return;
-	name = strrchr(path, '/');
-	*name = 0;
-	mkdir(path, 0700);
-	*name = '/';
+	fb_make_profile();
 	f = fopen(path, "w");
 	if (f == NULL)
 		return;
-	fprintf(f, "block_advertisements:%d\nmobile_sites:%d\npage_zoom:%d\n",
+	fprintf(f, "block_advertisements:%d\nmobile_sites:%d\npage_zoom:%d\n"
+			"keep_cookies:%d\n",
 			nsoption_bool(block_advertisements),
-			nsoption_bool(mobile_sites), nsoption_int(page_zoom));
+			nsoption_bool(mobile_sites), nsoption_int(page_zoom),
+			nsoption_bool(keep_cookies));
 	fclose(f);
 	sync();
 }
@@ -1310,6 +1377,31 @@ fb_phone_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	browser_window_mobile_changed(gw->bw);
 	fbtk_set_text(gw->status, nsoption_bool(mobile_sites) ?
 			"Mobile sites are on" : "Mobile sites are off");
+	return 1;
+}
+
+/* cookie icon click routine: keep the cookies on the disk, or not */
+static int
+fb_cookie_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+
+	nsoption_set_bool(keep_cookies, nsoption_bool(keep_cookies) == false);
+	fb_save_choices();
+	if (nsoption_bool(keep_cookies)) {
+		cookies_saved = urldb_cookie_changes() - 1;
+		fb_save_cookies();
+	} else {
+		fb_forget_cookies();
+	}
+	fbtk_set_bitmap(widget, nsoption_bool(keep_cookies) ?
+			&cookie_image : &cookie_image_g);
+	fbtk_set_text(gw->status, nsoption_bool(keep_cookies) ?
+			"Cookies are kept on the disk" :
+			"Cookies are forgotten when the browser closes");
 	return 1;
 }
 
@@ -1648,6 +1740,23 @@ create_toolbar(struct gui_window *gw,
 			gw->phone = widget;
 			break;
 
+		case 'k': /* keeping of cookies */
+			widget = fbtk_create_button(toolbar,
+						    (xdir == 1)?xpos : 
+						     xpos - cookie_image.width,
+						    padding,
+						    cookie_image.width,
+						    -padding,
+						    frame_col,
+						    nsoption_bool(
+						     keep_cookies) ?
+						     &cookie_image :
+						     &cookie_image_g,
+						    fb_cookie_click,
+						    gw);
+			gw->cookie = widget;
+			break;
+
 		case 'a': /* blocking of advertisements */
 			widget = fbtk_create_button(toolbar,
 						    (xdir == 1)?xpos : 
@@ -1858,6 +1967,14 @@ resize_toolbar(struct gui_window *gw,
 			x = (xdir == 1) ? xpos : xpos - phone_image.width;
 			y = padding;
 			w = phone_image.width;
+			h = -padding;
+			break;
+
+		case 'k': /* keeping of cookies */
+			widget = gw->cookie;
+			x = (xdir == 1) ? xpos : xpos - cookie_image.width;
+			y = padding;
+			w = cookie_image.width;
 			h = -padding;
 			break;
 
@@ -2657,7 +2774,7 @@ main(int argc, char** argv)
 	options = filepath_find(respaths, "Choices");
 	nsoption_read(options, nsoptions);
 	free(options);
-	if (fb_choices_path(choices, sizeof(choices)))
+	if (fb_profile_path("Choices", choices, sizeof(choices)))
 		nsoption_read(choices, nsoptions);
 	nsoption_commandline(&argc, argv, nsoptions);
 	fb_load_blocking();
@@ -2696,6 +2813,7 @@ main(int argc, char** argv)
 	fbtk_enable_oskb(fbtk);
 
 	urldb_load_cookies(nsoption_charp(cookie_file));
+	fb_load_cookies();
 
 	/* create an initial browser window */
 

@@ -42,6 +42,7 @@ struct gui_window {
 	struct fbtk_widget_s *throbber;
 	struct fbtk_widget_s *shield;
 	struct fbtk_widget_s *phone;
+	struct fbtk_widget_s *cookie;
 	struct fbtk_widget_s *zoom;
 	struct fbtk_widget_s *full;
 	struct fbtk_widget_s *hscroll;

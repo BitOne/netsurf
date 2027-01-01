@@ -104,6 +104,9 @@ NSOPTION_INTEGER(disc_cache_age, 28)
 /** Whether to block advertisements */
 NSOPTION_BOOL(block_advertisements, false)
 
+/** Whether the cookies are kept on the disk between visits */
+NSOPTION_BOOL(keep_cookies, false)
+
 /** Whether to ask sites for the version for phones */
 NSOPTION_BOOL(mobile_sites, false)
 

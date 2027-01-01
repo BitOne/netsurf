@@ -34,6 +34,8 @@ extern struct fbtk_bitmap full_image;
 extern struct fbtk_bitmap full_image_g;
 extern struct fbtk_bitmap phone_image;
 extern struct fbtk_bitmap phone_image_g;
+extern struct fbtk_bitmap cookie_image;
+extern struct fbtk_bitmap cookie_image_g;
 extern struct fbtk_bitmap history_image;
 
 extern struct fbtk_bitmap left_arrow_g;

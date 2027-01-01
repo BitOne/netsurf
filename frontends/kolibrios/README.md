@@ -84,7 +84,8 @@ scripts can give the data in parts (Media Source Extensions).
 - The sound goes through the `SOUND` and `INFINITY` drivers of KolibriOS.
   Without a sound card the video plays silently.
 - No protected videos (DRM), no live subtitles in files, no picture in picture.
-- YouTube can ask about cookies at each start, because cookies are not saved.
+- YouTube asks about cookies at each start, unless cookies are kept (see
+  [Cookies](#cookies)).
 - The home page of YouTube shows no videos to a visitor without a history. It
   says "Try searching to get started". This text comes from YouTube. Search for
   something, and the results show.
@@ -109,6 +110,16 @@ off. It uses the lists EasyList and EasyPrivacy, which uBlock Origin uses too
 (`frontends/framebuffer/res/`). It blocks requests and hides elements. It is not uBlock Origin:
 it does not run scriptlets, and you cannot pick elements or add lists in the
 window.
+
+## Cookies
+
+Cookies are forgotten when the browser closes. Click the cookie in the toolbar to
+keep them on the disk. Sites then remember your answers and your sign-ins. Click
+it again to stop, which also deletes the saved cookies.
+
+Cookies are saved within 30 seconds after a change, and when the browser closes.
+They are not encrypted: a person who can read the disk can use your sign-ins.
+Cookies that a site made for one session only are never saved.
 
 ## Mobile sites
 
@@ -237,7 +248,7 @@ also waits for data and not only for the next 10 ms step.
   that.
 - CSS features that are missing: anchor positioning, `border-image`, and some
   rarely used details.
-- Bookmarks and cookies are not saved.
+- Bookmarks are not saved.
 - A page does not get `wheel` events. The wheel only scrolls.
 - Emoji are not drawn in a `<canvas>`.
 - Spectre protection of the engine is on. It costs some speed.

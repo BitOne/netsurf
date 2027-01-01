@@ -96,4 +96,11 @@ nserror urldb_load_cookies(const char *filename);
  */
 nserror urldb_save_cookies(const char *filename);
 
+/**
+ * Count the changes to cookies since the start
+ *
+ * \return a number that is different after cookies were set or deleted
+ */
+unsigned int urldb_cookie_changes(void);
+
 #endif
