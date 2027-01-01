@@ -90,6 +90,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -2819,7 +2820,8 @@ static void urldb_save_cookie_paths(FILE *fp, struct path_data *parent)
 					c->domain_from_set, c->path,
 					c->path_from_set, c->secure,
 					c->http_only,
-					(int)c->expires, (int)c->last_used,
+					(int)min(c->expires, INT_MAX),
+					(int)c->last_used,
 					c->no_destroy, c->name, c->value,
 					c->value_was_quoted,
 					p->scheme ? lwc_string_data(p->scheme) :
@@ -4496,7 +4498,7 @@ nserror urldb_load_cookies(const char *filename)
 		SKIP_T; last_used = (time_t)atoi(p); FIND_T;
 		SKIP_T; no_destroy = atoi(p); FIND_T;
 		SKIP_T; name = p; FIND_T;
-		SKIP_T; value = p; FIND_T;
+		value = p; FIND_T; /* can be empty */
 		if (loaded_cookie_file_version > 100) {
 			/* Introduced in version 1.01 */
 			SKIP_T;	value_quoted = atoi(p); FIND_T;
