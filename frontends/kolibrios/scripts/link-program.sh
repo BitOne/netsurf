@@ -1,7 +1,8 @@
 #!/bin/sh
 # Link objects into a KolibriOS program.
 # Usage: link-program.sh OUTPUT_FOLDER OBJECT_OR_LIBRARY...
-# Makes NETSURF (the program to start) and NETSURF.BIN in OUTPUT_FOLDER.
+# Makes boot.inc for the loader NETSURF and the packed NETSURF.BIN in
+# OUTPUT_FOLDER.
 set -e
 P=$(cd "$(dirname "$0")/.." && pwd)
 W=$P/build/native
@@ -16,3 +17,7 @@ ld -m elf_i386 -static -no-pie -e kos_start -Ttext-segment=0x10000 \
 	--start-group "$@" /usr/lib/libstdc++.a "$GCC/libgcc.a" "$GCC/libgcc_eh.a" \
 	"$L/libc.a" --end-group "$GCC/crtend.o" "$L/crtn.o"
 python3 "$P/scripts/link.py" "$O/program.elf" "$O"
+gcc -O2 -o "$W/pack" "$P/tools/pack.c"
+"$W/pack" "$O/NETSURF.BIN" "$O/packed"
+mv "$O/packed" "$O/NETSURF.BIN"
+echo "PACKED_SIZE = $(wc -c < "$O/NETSURF.BIN")" >> "$O/boot.inc"

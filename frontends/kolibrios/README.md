@@ -47,12 +47,14 @@ folder on the disk of KolibriOS, and start `NETSURF`. Settings are saved in
   and sockets into KolibriOS functions.
 - **Video and sound** are decoded by a part of FFmpeg 8.1.4 (LGPL 2.1 or later),
   only H.264 and AAC.
-- **FASM**: `NETSURF` is a small loader (`sys/boot.asm`) that reads the browser
-  from `NETSURF.BIN`. The rows of images, text and filled shapes are drawn by
-  `rows.asm` in libnsfb, and `kolibri.asm` in libnsfb copies them to the screen.
-  `sys/media_rows.asm` gives the pictures of videos their size and colours. All
-  use SSE2. The build turns them on with `NSFB_FASM` for libnsfb and
-  `NETSURF_FASM` for NetSurf. Other builds use C code, which gives the same pixels.
+- **FASM**: `NETSURF` is a small loader (`sys/boot.asm`) that reads the browser from
+  `NETSURF.BIN` and unpacks it. The file is packed by `tools/pack.c` as one LZ4
+  block, which makes it about half as large to read. The rows of images, text and
+  filled shapes are drawn by `rows.asm` in libnsfb, and `kolibri.asm` in libnsfb
+  copies them to the screen. `sys/media_rows.asm` gives the pictures of videos their
+  size and colours. All use SSE2. The build turns them on with `NSFB_FASM` for
+  libnsfb and `NETSURF_FASM` for NetSurf. Other builds use C code, which gives the
+  same pixels.
 - `netsurf.dat` holds the fonts, the certificates and other files that the
   browser reads.
 
