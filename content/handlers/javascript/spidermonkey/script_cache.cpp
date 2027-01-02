@@ -50,6 +50,8 @@ extern "C" {
 #define PART_TIME 30
 /** The wait is at least this many times as long as the last write. */
 #define PART_REST 4
+/** Longest time for writing when the browser closes, in milliseconds. */
+#define CLOSE_TIME 10000
 /** Most bytes of files in the cache. */
 #define MOST_BYTES (96 * 1024 * 1024)
 /** How many visits add the functions that they used. */
@@ -347,9 +349,34 @@ void script_cache_init(JSContext *cx)
 	mkdir(path, 0700);
 }
 
+/** Write what was learned and not written yet, as long as there is time. */
+static void write_rest(void)
+{
+	uint64_t start, now;
+
+	nsu_getmonotonic_ms(&start);
+	now = start;
+	write_planned = true;
+	while (now - start < CLOSE_TIME &&
+			(!writing.empty() || !collecting.empty())) {
+		if (writing.empty()) {
+			collected *c = collecting.front();
+			collecting.pop_front();
+			encode(c);
+		} else if (!write_part(writing.front())) {
+			if (writing.front()->fd >= 0)
+				close(writing.front()->fd);
+			delete writing.front();
+			writing.pop_front();
+		}
+		nsu_getmonotonic_ms(&now);
+	}
+}
+
 /* exported function documented in script_cache.h */
 void script_cache_finish(void)
 {
+	write_rest();
 	for (collected *c : collecting)
 		delete c;
 	collecting.clear();

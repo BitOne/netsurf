@@ -35,7 +35,7 @@ struct script_cache_entry {
 /** Prepare the cache. It stays off without a folder in disc_cache_path. */
 void script_cache_init(JSContext *cx);
 
-/** Free the cache. What was not written yet is lost. */
+/** Write what was learned, as long as there is time, and free the cache. */
 void script_cache_finish(void);
 
 /**
