@@ -627,7 +627,7 @@ static int do_ioctl(struct file *f, u32 command, u32 *argument) {
     if (command == 0x5451) return 0;
     if (f->node && f->node->device == DEV_SOUND) return sound_control(f, command, argument);
     if (command == 0x541b) {
-        *argument = f->type == F_INET ? f->inet->count : f->in ? f->in->bytes
+        *argument = f->type == F_INET ? f->inet->in.count : f->in ? f->in->bytes
                   : f->node ? f->node->size - (u32)f->position : 0;
         return 0;
     }

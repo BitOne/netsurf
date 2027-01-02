@@ -364,10 +364,11 @@ void fs_init(const char *path) {
     write_file("/proc/meminfo", "MemTotal: 2000000 kB\nMemFree: 1200000 kB\n"
                "MemAvailable: 1200000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
     u8 *dns = 0;
-    u32 server = net_setting(4);
+    u32 server = net_name_server();
     dns = (u8 *)&server;
     char text[64];
-    format(text, sizeof text, "nameserver %u.%u.%u.%u\n", dns[0], dns[1], dns[2], dns[3]);
+    format(text, sizeof text, "nameserver %u.%u.%u.%u\n%s", dns[0], dns[1], dns[2], dns[3],
+           net_setting(4) ? "" : "options timeout:4 attempts:3\n");
     write_file("/etc/resolv.conf", text);
     debug(NAME ": %u files, %s", h.count, text);
 }
@@ -437,7 +438,7 @@ static int do_open(int dirfd, const char *path, int flags, u32 mode) {
     char name[256];
     struct node *found = 0, *n;
     int error = 0;
-    if (!strcmp(path, "/etc/resolv.conf")) net_wait_dns();
+    if (!strcmp(path, "/etc/resolv.conf")) net_update_dns();
     if (flags & O_CREAT) {
         struct node *parent = fs_parent(dirfd, path, !(flags & O_NOFOLLOW), name, &found, &error);
         if (found && flags & O_EXCL) return -EEXIST;

@@ -29,10 +29,10 @@ enum {
     EEXIST = 17, EXDEV = 18, ENODEV = 19, ENOTDIR = 20, EISDIR = 21,
     EINVAL = 22, EMFILE = 24, ENOTTY = 25, ENOSPC = 28, ESPIPE = 29,
     EPIPE = 32, ERANGE = 34, ENAMETOOLONG = 36, ENOSYS = 38, ENOTEMPTY = 39,
-    ELOOP = 40, ENODATA = 61, ENOTSOCK = 88, EDESTADDRREQ = 89,
+    ELOOP = 40, ENODATA = 61, ENOTSOCK = 88, EDESTADDRREQ = 89, EMSGSIZE = 90,
     ENOPROTOOPT = 92, EOPNOTSUPP = 95, EAFNOSUPPORT = 97, EADDRNOTAVAIL = 99,
     ENETUNREACH = 101, ECONNRESET = 104, EISCONN = 106, ENOTCONN = 107,
-    ETIMEDOUT = 110, ECONNREFUSED = 111, EALREADY = 114, EINPROGRESS = 115
+    ETIMEDOUT = 110, ECONNREFUSED = 111, EHOSTUNREACH = 113, EALREADY = 114, EINPROGRESS = 115
 };
 
 enum { POLLIN = 1, POLLOUT = 4, POLLERR = 8, POLLHUP = 16, POLLNVAL = 32,
@@ -106,13 +106,17 @@ struct epoll_item {
     int fired;
 };
 
+struct ring { u8 *data; u32 size, head, count; };
+
 struct inet {
-    int socket, type, state, error, closed, peer_closed, busy;
-    u8 *ring;
-    u32 head, count;
+    int socket, type, state, error, closed, peer_closed, busy, sending;
+    struct ring in, out;
     u8 local[16], peer[16];
     int send_full;
-    struct file *next;
+    u32 connections;
+    u64 send_time, drop_time;
+    struct file *file, *next;
+    struct inet *next_closed;
     struct thread *owner;
 };
 
@@ -254,7 +258,7 @@ int sound_write(struct file *f, const void *data, u32 size);
 int sound_control(struct file *f, u32 command, u32 *argument);
 void sound_close(struct file *f);
 
-void net_wait_dns(void);
+void net_update_dns(void);
 int net_socket(int type, int flags);
 void net_close(struct file *f);
 int net_connect(struct file *f, const u8 *address, u32 length);
@@ -263,6 +267,7 @@ int net_receive(struct file *f, const u32 *iov, int count, int peek);
 int net_ready(struct file *f);
 void net_init(void);
 u32 net_setting(u32 item);
+u32 net_name_server(void);
 
 
 #endif
