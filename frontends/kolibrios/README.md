@@ -36,6 +36,11 @@ Copy `NETSURF`, `NETSURF.BIN` and `netsurf.dat` from `build/native/br/` to one
 folder on the disk of KolibriOS, and start `NETSURF`. Settings are saved in
 `profile.dat` in the same folder.
 
+The clock of KolibriOS has no time zone. If it shows local time, add a line to the
+`[system]` part of `/sys/settings/system.ini`, in the form of the `TZ` variable:
+`timezone=CET-1CEST,M3.5.0,M10.5.0/3` is the one for Paris. Without this line the
+browser takes the clock as UTC.
+
 ## How it works
 
 - **NetSurf** does the layout and the drawing, with its framebuffer frontend. The

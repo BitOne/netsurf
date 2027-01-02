@@ -169,6 +169,8 @@ void yield(void);
 u64 now(void);
 u64 wall_clock(void);
 u32 date_seconds(u32 year, u32 month, u32 day);
+char *zone_init(void);
+u32 utc_seconds(u32 local);
 void time_init(void);
 
 void memory_init(void);

@@ -190,14 +190,14 @@ u32 date_seconds(u32 year, u32 month, u32 day) {
     return days * 86400;
 }
 
-/* Reads the clock of the system in seconds since 1970. Returns 0 if it changed its hour meanwhile. */
+/* Reads the clock of the system in seconds since 1970, UTC. Returns 0 if it changed its hour meanwhile. */
 static u32 read_clock(void) {
     u32 clock = kos(3, 0, 0, 0, 0, 0), date = kos(29, 0, 0, 0, 0, 0);
     if ((kos(3, 0, 0, 0, 0, 0) & 255) != (clock & 255)) return 0;
-    return date_seconds(2000 + from_bcd(date & 255), from_bcd(date >> 8 & 255),
-                        from_bcd(date >> 16 & 255)) +
-           from_bcd(clock & 255) * 3600 + from_bcd(clock >> 8 & 255) * 60 +
-           from_bcd(clock >> 16 & 255);
+    return utc_seconds(date_seconds(2000 + from_bcd(date & 255), from_bcd(date >> 8 & 255),
+                                    from_bcd(date >> 16 & 255)) +
+                       from_bcd(clock & 255) * 3600 + from_bcd(clock >> 8 & 255) * 60 +
+                       from_bcd(clock >> 16 & 255));
 }
 
 /* Calibrates the time stamp counter against the 100 Hz system timer. */

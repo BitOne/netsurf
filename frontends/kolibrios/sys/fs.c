@@ -393,7 +393,7 @@ void fs_disk_init(const char *folder) {
             n->refs = 1;
             n->disk = 1;
             n->size = *(u32 *)(e + 32);
-            n->mtime = date_seconds(*(u16 *)(e + 30), e[29], e[28]) + e[26] * 3600 + e[25] * 60 + e[24];
+            n->mtime = utc_seconds(date_seconds(*(u16 *)(e + 30), e[29], e[28]) + e[26] * 3600 + e[25] * 60 + e[24]);
             count++;
         }
         if (got < 32) break;

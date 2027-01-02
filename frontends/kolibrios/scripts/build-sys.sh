@@ -12,7 +12,7 @@ FLAGS="-O2 -g0 -std=gnu11 -ffreestanding -fno-pic -fno-pie -mgeneral-regs-only
 	-fno-stack-protector -fno-builtin -fno-strict-aliasing -fcf-protection=none
 	-fno-asynchronous-unwind-tables -fno-omit-frame-pointer -Wall
 	-Wno-unused-parameter -DNATIVE ${SERIAL:+-DSERIAL}"
-for f in util memory thread fs random store io sound net main; do
+for f in util zone memory thread fs random store io sound net main; do
 	gcc $FLAGS -c -o "$O/$f.o" "$P/sys/$f.c" &
 done
 gcc -c -o "$O/start.o" "$P/sys/start.S"
@@ -21,7 +21,7 @@ gcc -O2 $MARCH -mfpmath=sse -msse2 -fno-pic -fno-pie -fno-stack-protector \
 wait
 cd "$O"
 rm -f kos.o
-ld -m elf_i386 -r -o all.o start.o util.o memory.o thread.o fs.o random.o store.o io.o sound.o net.o main.o
+ld -m elf_i386 -r -o all.o start.o util.o zone.o memory.o thread.o fs.o random.o store.o io.o sound.o net.o main.o
 objcopy --keep-global-symbol=kos_start --keep-global-symbol=__kos_syscall \
 	--keep-global-symbol=__kos_set_tls all.o kos.o
 nm kos.o | grep " U " || true

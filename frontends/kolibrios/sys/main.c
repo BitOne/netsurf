@@ -42,6 +42,8 @@ static char *push_text(char **top, const char *text) {
     return strcpy(*top, text);
 }
 
+static char *zone;
+
 /* Starts the program named in the CONFIG file. Lines with "=" set the
    environment, other lines are the arguments. */
 static void run_program(void) {
@@ -66,6 +68,7 @@ static void run_program(void) {
         }
         line = next;
     }
+    environment[envc++] = (u32)push_text(&top, zone);
     if (!program) panic("no program in " CONFIG);
     if (cmdline[0]) arguments[argc++] = (u32)push_text(&top, cmdline);
     fs_link("/proc/self/exe", program);
@@ -97,6 +100,7 @@ void main(void) {
     memory_init();
     threads_init();
     serial_init();
+    zone = zone_init();
     time_init();
     random_init();
     char archive[1024];
