@@ -39,6 +39,7 @@
 #include "netsurf/browser_window.h"
 #include "netsurf/keypress.h"
 #include "desktop/browser_history.h"
+#include "desktop/searchweb.h"
 #include "netsurf/plotters.h"
 #include "netsurf/window.h"
 #include "netsurf/misc.h"
@@ -318,6 +319,9 @@ user_scroll_x(struct gui_window *gw, int x, bool abs)
 	if (still_x == false)
 		widget_scroll_x(gw, x, abs);
 }
+
+/** Distance that is longer than any page, in pixels. */
+#define WHOLE_PAGE (1 << 28)
 
 /**
  * Scroll up or down for a key.
@@ -1022,6 +1026,24 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 						gw->browser));
 			break;
 
+		case NSFB_KEY_HOME:
+			if (browser_window_key_press(gw->bw,
+					(modifier & (FBTK_MOD_LCTRL |
+						     FBTK_MOD_RCTRL)) ?
+					NS_KEY_TEXT_START :
+					NS_KEY_LINE_START) == false)
+				key_scroll_y(gw, -WHOLE_PAGE);
+			break;
+
+		case NSFB_KEY_END:
+			if (browser_window_key_press(gw->bw,
+					(modifier & (FBTK_MOD_LCTRL |
+						     FBTK_MOD_RCTRL)) ?
+					NS_KEY_TEXT_END :
+					NS_KEY_LINE_END) == false)
+				key_scroll_y(gw, WHOLE_PAGE);
+			break;
+
 		case NSFB_KEY_RIGHT:
 			if (modifier & FBTK_MOD_RCTRL ||
 					modifier & FBTK_MOD_LCTRL) {
@@ -1526,23 +1548,94 @@ fb_scroll_callback(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+/**
+ * Check if an address starts with a host and a port, as in "host:8080/page".
+ *
+ * \param text The address.
+ * \return true if it does, the host is then not the name of a scheme.
+ */
+static bool fb_starts_with_port(const char *text)
+{
+	const char *port = text + strcspn(text, ":/?#");
+	size_t digits;
+
+	if (port == text || *port != ':')
+		return false;
+	port++;
+	digits = strspn(port, "0123456789");
+
+	return digits > 0 && strchr("/?#", port[digits]) != NULL;
+}
+
+/**
+ * Get the address that a person means with a text.
+ *
+ * \param text The text, spaces around it are ignored.
+ * \param url Updated to the address.
+ * \return NSERROR_OK or the reason why the text can not be opened.
+ */
+static nserror fb_url_from_text(const char *text, nsurl **url)
+{
+	nserror error;
+	size_t length;
+	char *address, *start;
+
+	text += strspn(text, " \t");
+	length = strlen(text);
+	while (length > 0 && strchr(" \t", text[length - 1]) != NULL)
+		length--;
+	if (length == 0)
+		return NSERROR_BAD_URL;
+
+	address = malloc(SLEN("http://") + length + 1);
+	if (address == NULL)
+		return NSERROR_NOMEM;
+	start = address + SLEN("http://");
+	memcpy(start, text, length);
+	start[length] = '\0';
+	if (fb_starts_with_port(start)) {
+		memcpy(address, "http://", SLEN("http://"));
+		start = address;
+	}
+
+	error = search_web_omni(start, SEARCH_WEB_OMNI_NONE, url);
+	free(address);
+	if (error == NSERROR_OK && !fetch_can_fetch(*url)) {
+		nsurl_unref(*url);
+		error = NSERROR_NO_FETCH_HANDLER;
+	}
+
+	return error;
+}
+
+/**
+ * Open the address in the address field.
+ *
+ * \param pw The window.
+ * \param text The text of the field.
+ * \return 0, or 1 if the text can not be opened.
+ */
 static int
 fb_url_enter(void *pw, char *text)
 {
-	struct browser_window *bw = pw;
+	struct gui_window *gw = pw;
 	nsurl *url;
 	nserror error;
 
-	error = nsurl_create(text, &url);
+	error = fb_url_from_text(text, &url);
+	if (error == NSERROR_OK) {
+		error = browser_window_navigate(gw->bw, url, NULL,
+				BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+		nsurl_unref(url);
+	}
 	if (error != NSERROR_OK) {
 		fb_warn_user("Errorcode:", messages_get_errorcode(error));
-	} else {
-		browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
-				NULL, NULL, NULL);
-		nsurl_unref(url);
-		if (fullscreen)
-			fbtk_set_focus(window_list->browser);
+		fbtk_set_text(gw->status, "This is not a web address. "
+				"Correct it and press Enter.");
+		return 1;
 	}
+	if (fullscreen)
+		fbtk_set_focus(window_list->browser);
 
 	return 0;
 }
@@ -1850,7 +1943,7 @@ create_toolbar(struct gui_window *gw,
 						   FB_COLOUR_BLACK,
 						   true,
 						   fb_url_enter,
-						   gw->bw);
+						   gw);
 
 				fbtk_set_handler(widget, 
 						 FBTK_CBT_POINTERENTER, 

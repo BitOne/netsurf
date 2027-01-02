@@ -82,7 +82,13 @@ typedef enum fbtk_modifier_type {
 
 typedef int (*fbtk_callback)(fbtk_widget_t *widget, fbtk_callback_info *cbi);
 
-/* enter pressed on writable icon */
+/**
+ * Called when enter is pressed in a writable text.
+ *
+ * @param pw The context of the widget.
+ * @param text The text of the widget.
+ * @return 0, or another value to show the text as wrong until it is changed.
+ */
 typedef int (*fbtk_enter_t)(void *pw, char *text);
 
 

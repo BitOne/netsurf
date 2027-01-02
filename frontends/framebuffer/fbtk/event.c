@@ -323,6 +323,9 @@ fbtk_keycode_to_ucs4(int code, fbtk_modifier_type mods)
 	if (code & NSFB_KEY_CHARACTER)
 		return code & ~NSFB_KEY_CHARACTER;
 
+	if (code == NSFB_KEY_KP_ENTER)
+		code = NSFB_KEY_RETURN;
+
 	if (mods & FBTK_MOD_LSHIFT || mods & FBTK_MOD_RSHIFT) {
 		if ((code >= 0) && (code < (int) NOF_ELEMENTS(sh_keymap)))
 			ucs4 = sh_keymap[code];

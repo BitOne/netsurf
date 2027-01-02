@@ -42,6 +42,21 @@
 
 //#define TEXT_WIDGET_BORDER 3 /**< The pixel border round a text widget. */
 
+/** Colour behind a text that enter refused, a light red. */
+#define WRONG_TEXT_COLOUR 0xFFC0C0FF
+
+/**
+ * Get the background colour of a text widget.
+ *
+ * @param widget The text widget.
+ * @return The colour, which also shows if the text is wrong.
+ */
+static colour
+fb_text_background(fbtk_widget_t *widget)
+{
+	return widget->u.text.wrong ? WRONG_TEXT_COLOUR : widget->bg;
+}
+
 /* Lighten a colour by taking seven eights of each channel's intensity
  * and adding a full eighth
  */
@@ -75,7 +90,7 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
 	font_style->size = px_to_pt(*font_height * PLOT_STYLE_SCALE);
 	font_style->weight = 400;
 	font_style->flags = FONTF_NONE;
-	font_style->background = widget->bg;
+	font_style->background = fb_text_background(widget);
 	font_style->foreground = widget->fg;
 }
 
@@ -122,7 +137,8 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	/* clear background */
 	if ((widget->bg & 0xFF000000) != 0) {
 		/* transparent polygon filling isnt working so fake it */
-		nsfb_plot_rectangle_fill(root->u.root.fb, &bbox, widget->bg);
+		nsfb_plot_rectangle_fill(root->u.root.fb, &bbox,
+				fb_text_background(widget));
 	}
 
 	/* widget can have a single pixel outline border */
@@ -386,7 +402,9 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		break;
 
 	case NSFB_KEY_RETURN:
-		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
+	case NSFB_KEY_KP_ENTER:
+		widget->u.text.wrong = widget->u.text.enter(widget->u.text.pw,
+				widget->u.text.text) != 0;
 		break;
 
 	case NSFB_KEY_RIGHT:
@@ -498,6 +516,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 
 	if (caret_moved) {
+		widget->u.text.wrong = false;
 		fb_font_width(&font_style, widget->u.text.text,
 				widget->u.text.idx, &widget->u.text.idx_offset);
 		fbtk_set_caret(widget, true,
@@ -586,6 +605,7 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 			return; /* text is being set to the same thing */
 		free(widget->u.text.text);
 	}
+	widget->u.text.wrong = false;
 	widget->u.text.text = strdup(text);
 	widget->u.text.len = strlen(text);
 	widget->u.text.idx = widget->u.text.len;

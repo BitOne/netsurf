@@ -181,6 +181,7 @@ struct fbtk_widget_s {
 		struct {
 			char* text;
 			bool outline;
+			bool wrong; /* enter refused the text */
 			fbtk_enter_t enter;
 			void *pw;
 			int idx; /* caret pos in text */
