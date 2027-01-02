@@ -1514,6 +1514,11 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		box->flags |= BLOCK_IN_LINE;
 	}
 
+	/* A form control or a turned root element has no line to be in */
+	if (props.node_is_root && box->type != BOX_NONE &&
+			box->type != BOX_FLEX)
+		box->type = BOX_BLOCK;
+
 	if (box->type == BOX_NONE || in_columns(ctx->n, css_display) ||
 			(ns_computed_display(box->style,
 			props.node_is_root) == CSS_DISPLAY_NONE &&
