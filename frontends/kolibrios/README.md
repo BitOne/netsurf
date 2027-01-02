@@ -285,6 +285,9 @@ also waits for data and not only for the next 10 ms step.
 The build copies the tools of `tests/linux/` to `build/ns/`:
 
 - `check.sh`: builds and checks Acid2, Acid3 and a list of scripted pages
+- `smoke.py` (in `tests/`): uses the browser in QEMU with real keys and clicks:
+  addresses, links, forms, scrolling, errors, full screen. Run it before each
+  release
 - `wpt.py`: runs web-platform-tests, `wptcmp.py` compares two results
 - `keep.sh`: compares each partial update of a page with a complete one
 - `pages/fuzz.html`, `pages/fuzzp.html`: change a page at random and compare the
