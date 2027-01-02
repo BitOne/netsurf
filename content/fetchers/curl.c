@@ -93,6 +93,22 @@
 	"EECDH+aRSA+AES+SHA1"
 
 /**
+ * The same ciphersuites for processors without instructions for AES. Without
+ * them CHACHA20 is several times faster, and the server takes the first that
+ * it knows.
+ */
+#define CIPHER_SUITES_SOFT					\
+	"TLS_CHACHA20_POLY1305_SHA256:"				\
+	"TLS_AES_128_GCM_SHA256:"				\
+	"TLS_AES_256_GCM_SHA384"
+
+#define CIPHER_LIST_SOFT					\
+	"-ALL:"							\
+	"EECDH+CHACHA20:"					\
+	"EECDH+AESGCM+TLSv1.2:"					\
+	"EECDH+aRSA+AES+SHA1"
+
+/**
  * The legacy cipher suites the browser is prepared to use for TLS<1.3
  */
 #define CIPHER_LIST_LEGACY					\
@@ -224,6 +240,16 @@ static hashmap_parameters_t curl_fetch_ssl_hashmap_parameters = {
 };
 
 static hashmap_t *curl_fetch_ssl_hashmap = NULL;
+
+/** Whether the processor has instructions for AES. */
+static bool has_aes(void)
+{
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+	return __builtin_cpu_supports("aes");
+#else
+	return true;
+#endif
+}
 
 /** SSL certificate info */
 struct cert_info {
@@ -1343,7 +1369,8 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 
 	if (curl_with_openssl) {
 		SETOPT(CURLOPT_SSL_CIPHER_LIST,
-			f->downgrade_tls ? CIPHER_LIST_LEGACY : CIPHER_LIST);
+			f->downgrade_tls ? CIPHER_LIST_LEGACY :
+			has_aes() ? CIPHER_LIST : CIPHER_LIST_SOFT);
 	}
 
 	/* Force-enable SSL session ID caching, as some distros are odd. */
@@ -2219,11 +2246,13 @@ nserror fetch_curl_register(void)
 		/* Need libcurl 7.61.0 or later built against OpenSSL with
 		 * TLS1.3 support */
 		code = curl_easy_setopt(fetch_blank_curl,
-				CURLOPT_TLS13_CIPHERS, CIPHER_SUITES);
+				CURLOPT_TLS13_CIPHERS, has_aes() ?
+				CIPHER_SUITES : CIPHER_SUITES_SOFT);
 		if (code != CURLE_OK && code != CURLE_NOT_BUILT_IN)
 			goto curl_easy_setopt_failed;
 #endif
-		SETOPT(CURLOPT_SSL_CIPHER_LIST, CIPHER_LIST);
+		SETOPT(CURLOPT_SSL_CIPHER_LIST, has_aes() ? CIPHER_LIST :
+				CIPHER_LIST_SOFT);
 #if LIBCURL_VERSION_NUM >= 0x080e00
 		/* Need libcurl 8.14.0 or later built against OpenSSL >= 3.3 */
 		code = curl_easy_setopt(fetch_blank_curl,
